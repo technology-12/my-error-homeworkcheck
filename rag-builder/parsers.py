@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unicodedata
 from pathlib import Path
@@ -46,6 +47,8 @@ TOPICS = [
     ("数学", "三角函数", ("三角函数", "正弦", "余弦", "正切")),
     ("数学", "数列", ("等差数列", "等比数列", "通项公式")),
     ("数学", "平面几何", ("三角形", "勾股定理", "圆周角", "平行四边形")),
+    ("物理", "浮力与阿基米德原理", ("浮力", "阿基米德原理", "排开液体")),
+    ("物理", "惯性与牛顿第一定律", ("惯性", "牛顿第一定律", "急刹车", "突然刹车")),
     ("物理", "受力分析", ("受力分析", "摩擦力", "支持力", "弹力")),
     ("物理", "电路", ("欧姆定律", "电路", "电阻", "电功率")),
     ("化学", "物质的量", ("物质的量", "摩尔质量", "阿伏加德罗")),
@@ -155,11 +158,47 @@ def structured_rows(rows, page=1):
             yield record(title or f"第 {index} 条", body, page, answer, tags=tags)
 
 
+VISION = ROOT.parent / "MacOS" / "ZhikuVision"
+
+def vision_available():
+    return sys.platform == "darwin" and VISION.is_file() and os.access(VISION, os.X_OK)
+
+
+def rapid_available():
+    return (ROOT / "portable_ocr.py").is_file() and importlib.util.find_spec("rapidocr_onnxruntime") is not None
+
+
 def ocr_available():
+    if vision_available() or rapid_available():
+        return True
     return os.name == "nt" and (ROOT / "windows_ocr.ps1").is_file()
 
 
 def recognize(image):
+    if rapid_available():
+        try:
+            from portable_ocr import read
+            text = read(image)
+            if text:
+                return text, "RapidOCR 已在本机识别，请核对公式、图示与题号。"
+        except Exception:
+            # A missing native dependency must not prevent the Windows OCR fallback.
+            pass
+    if vision_available():
+        with tempfile.TemporaryDirectory(prefix="zhiku-vision-") as temp:
+            target = Path(temp) / "page.png"
+            page = image.convert("RGB")
+            page.thumbnail((3200, 3200))
+            page.save(target)
+            try:
+                result = subprocess.run([str(VISION), str(target)], capture_output=True,
+                                        encoding="utf-8", check=True, timeout=90)
+            except (OSError, subprocess.SubprocessError):
+                return "", "Apple Vision 识别失败，请重试或手动校对。"
+            text = re.sub(r"(?<=[一-鿿]) +(?=[一-鿿])", "", result.stdout.strip())
+            if not text:
+                return "", "未识别到文字，请使用清晰的正面照片。"
+            return text, "Apple Vision 已在本机识别，请核对公式、图示与题号。"
     if os.name == "nt":
         # The operating system OCR engine runs locally. Keep the original image for comparison.
         with tempfile.TemporaryDirectory(prefix="rag-ocr-") as temp:

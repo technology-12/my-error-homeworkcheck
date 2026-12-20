@@ -88,7 +88,7 @@ class HTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
 
-def make_server(catalog, port=8765, host="0.0.0.0"):
+def make_server(catalog, port=8766, host="0.0.0.0"):
     pairing = Pairing()
     lan = addresses()
     assets = {"/": "index.html", "/index.html": "index.html", "/style.css": "style.css", "/app.js": "app.js", "/qr.js": "qr.js"}
@@ -403,7 +403,7 @@ def main():
     location = Path(os.environ.get("LOCALAPPDATA",Path.home())) / "Zhiku" if frozen else ROOT
     parser = argparse.ArgumentParser()
     parser.add_argument("--data",default=str(location / "data"))
-    parser.add_argument("--port",type=int,default=8765)
+    parser.add_argument("--port",type=int,default=8766)
     parser.add_argument("--headless",action="store_true")
     parser.add_argument("--open",action="store_true")
     parser.add_argument("--local-only",action="store_true")

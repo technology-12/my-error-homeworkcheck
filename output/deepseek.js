@@ -14,7 +14,16 @@ class AiError extends Error {
 }
 
 function readKey() {
-  return process.env.DEEPSEEK_API_KEY?.trim() || "";
+  const configured = process.env.DEEPSEEK_API_KEY?.trim();
+  if (configured) return configured;
+  try {
+    const file = require("node:path").join(__dirname, "..", "key.md");
+    const key = require("node:fs").readFileSync(file, "utf8").trim();
+    return /^sk-[A-Za-z0-9_-]+$/.test(key) ? key : "";
+  } catch (error) {
+    if (error.code !== "ENOENT") console.warn("无法读取本机 key.md，请检查文件权限。");
+    return "";
+  }
 }
 
 function text(input, limit) {

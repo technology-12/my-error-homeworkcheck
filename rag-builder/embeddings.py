@@ -17,12 +17,16 @@ FILES = ("tokenizer.json", "onnx/model.onnx", "onnx/model.onnx_data")
 class Embeddings:
     def __init__(self, root):
         self.path = Path(root) / "models" / MODEL
+        bundled = Path(__file__).resolve().parent / "model"
+        self.bundled = (bundled / "ready").is_file()
+        if self.bundled:
+            self.path = bundled
         self.vendor = Path(root) / "packages"
         self.lock = threading.RLock()
         self.tokenizer = self.session = None
         self.state = "idle"
         self.message = ""
-        if self.vendor.is_dir() and not getattr(sys, "frozen", False):
+        if not self.bundled and self.vendor.is_dir() and not getattr(sys, "frozen", False):
             sys.path.insert(0, str(self.vendor))
 
     def installed(self):
@@ -41,6 +45,11 @@ class Embeddings:
             return
         self.state, self.message = "preparing", "正在准备本地语义引擎"
         try:
+            if self.bundled:
+                if not self.encode("测试"):
+                    raise ValueError("无法读取内置模型")
+                self.state, self.message = "ready", "内置语义引擎已就绪。"
+                return
             required = ["onnxruntime", "tokenizers"]
             if not all(importlib.util.find_spec(name) for name in required):
                 if getattr(sys, "frozen", False):

@@ -15,7 +15,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from embeddings import Embeddings, MODEL
-from parsers import QUESTION, infer_tags, SUPPORTED, normalize, pages, ocr_available, recognize
+from parsers import QUESTION, infer_tags, SUPPORTED, normalize, pages, ocr_available, recognize, vision_available, rapid_available
 from ocr_engine import AdvancedOCR
 
 MODES = {"auto", "questions", "text", "qa"}
@@ -578,7 +578,7 @@ class Catalog:
             try:
                 self.embedding.prepare()
                 with self.connect() as conn:
-                    records = [dict(row) for row in conn.execute("SELECT i.* FROM items i LEFT JOIN vectors v ON v.item=i.id WHERE i.body!='' AND v.item IS NULL")]
+                    records = [dict(row) for row in conn.execute("SELECT i.* FROM items i LEFT JOIN vectors v ON v.item=i.id WHERE i.body!='' AND (v.item IS NULL OR v.provider != ?)", (MODEL,))]
                 self.index_job = True
                 for row in records:
                     vector = self.vector_for(row)
@@ -601,4 +601,4 @@ class Catalog:
 
     def status(self):
         return {**self.embedding.status(), "reindexing": self.index_job,
-                "ocr": ocr_available() or self.ocr.ready(), "advanced_ocr": self.ocr.info(), "free_bytes": shutil.disk_usage(self.root).free}
+                "rapid": rapid_available(), "vision": vision_available(), "ocr": ocr_available() or self.ocr.ready(), "advanced_ocr": self.ocr.info(), "free_bytes": shutil.disk_usage(self.root).free}

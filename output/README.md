@@ -49,7 +49,7 @@ node server.js
 
 ## 使用 DeepSeek
 
-协作版通过服务端环境变量 `DEEPSEEK_API_KEY` 读取密钥。启动前在本机设置，未配置时可使用本地功能。模型采用 DeepSeek 官方支持图像输入的 [`deepseek-flash`](https://api-docs.deepseek.com/guides/vision/)。
+服务端优先读取环境变量 `DEEPSEEK_API_KEY`，也可在仓库根目录的 `key.md` 中单独写一行 DeepSeek 密钥。修改后重启服务。请勿分享或打包此文件。未配置时可使用本地功能。模型采用 DeepSeek 官方支持图像输入的 [`deepseek-flash`](https://api-docs.deepseek.com/guides/vision/)。
 
 1. **AI 识图填写。** 选择一张试卷照片，裁去姓名、学校和学号后再点「AI 识图填写」。只有点击后才会上传照片。先查看识别草稿，再点「填入表单供核对」，检查题干和手写作答后保存。程序只补填空白项。
 2. **AI 辅助找错因。** 打开错题，在重做区填选观察，点「用 AI 辅助找错因」。本次请求只发送录入的题干、作答文字、年级和重做观察。AI 会给出错因候选、依据和建议追问。勾选「将此建议带入家长确认」后，可以核对或改选。

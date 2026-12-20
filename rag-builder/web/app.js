@@ -196,12 +196,12 @@ function renderTasks() {
 }
 function renderSettings() {
   return pageHead("数据与设置","管理本地检索引擎、手机连接和知识库备份。")+
-    `<div class="settings-grid"><section class="card"><h2>本地检索</h2><p>${state.engine.mode==="hybrid"?"语义模型已准备。新资料自动建立向量索引。":"关键词索引已经可用。准备免费的本地 BGE 模型后，可增加语义搜索；独立版已内置推理组件，首次使用需联网下载约 95 MB 的模型。"}</p>
+    `<div class="settings-grid"><section class="card"><h2>本地检索</h2><p>${state.engine.mode==="hybrid"?"本机 BGE 中文模型已就绪。新资料自动建立向量索引，搜索时同时匹配关键词和语义。":"关键词索引已经可用。准备免费的本地 BGE 模型后，可增加语义搜索；独立版已内置推理组件，首次使用需联网下载约 95 MB 的模型。"}</p>
         ${state.engine.message ? `<div class="notice">${esc(state.engine.message)}</div>`:""}
         ${state.host ? button(state.engine.state==="preparing"||state.engine.reindexing?"查看进度":"准备 / 补齐语义索引","model","","primary"):""}</section>
-      <section class="card"><h2>本地资料处理</h2><p>${state.engine.ocr?"当前提供本地图片文字识别入口。复杂公式和图示需对照原文校对。":"当前设备未准备图片 OCR；可导入文字资料并手动校对。"}</p><p>可用磁盘空间 ${bytes(state.engine.free_bytes||0)}</p>
+      <section class="card"><h2>本地资料处理</h2><p>${state.engine.rapid?"内置 RapidOCR 中文离线识别，未读出文字时尝试 Windows 系统 OCR。请核对手写、公式和图示。":state.engine.vision?"已启用 Apple Vision 离线识别，支持照片和扫描 PDF。复杂公式、手写和图示请对照原件校对。":state.engine.ocr?"当前提供本地图片文字识别入口。复杂公式和图示需对照原文校对。":"当前设备未准备图片 OCR；可导入文字资料并手动校对。"}</p><p>可用磁盘空间 ${bytes(state.engine.free_bytes||0)}</p>
         ${state.engine.advanced_ocr?.message ? `<div class="notice">${esc(state.engine.advanced_ocr.message)}</div>` : ""}
-        ${state.host && !state.engine.advanced_ocr?.ready ? button("精细公式识别（实验）","ocr-model"):""}</section>
+        ${state.host && !state.engine.vision && !state.engine.advanced_ocr?.ready ? button("精细公式识别（实验）","ocr-model"):""}</section>
       <section class="card"><h2>手机连接</h2><p>通过同一家庭网络扫码连接。电脑关闭服务后手机暂时无法访问。</p>${state.host?button("连接手机","pair")+button("撤销手机配对","revoke","","quiet"):""}</section>
       <section class="card"><h2>备份恢复</h2><p>在知识库详情中可以导出完整资料与结构化内容。恢复备份会新增一个知识库。</p>${state.host?button("恢复备份","restore")+button("回收站与自动备份","history"):"请在电脑端恢复。"}</section></div>`;
 }

@@ -12,7 +12,13 @@
 
 每台设备单独配置可选的服务端环境变量 `DEEPSEEK_API_KEY` 和 `BRAVE_SEARCH_API_KEY`。题库、错题照片、用户备份与密钥均保留在各自设备，换机请使用应用内备份。提交前核对 `git diff --cached --stat`。
 
-## 输出
+## 桌面独立版 1.1
+
+解题有方使用 8765 端口，知库使用 8766 端口，可同时运行。Mac 源码用户可双击 [启动错题本.command](启动错题本.command)。错题本独立版的打包脚本位于 [desktop](desktop)，会把本机密钥复制到团队包中。请勿上传密钥或含密钥的压缩包。
+
+知库内置 BGE 中文模型和 SQLite，支持离线检索。Mac 使用 Apple Vision，Windows 使用 RapidOCR 并保留系统 OCR 回退。参见 [Mac 构建说明](rag-builder/mac/README.md) 和 [Windows 构建说明](rag-builder/windows/README.md)。运行时、模型缓存与新版发行包保留在本地。
+
+## 历史发布快照
 
 - [错题本协作版](output/jieti-youfang.zip)
 - [知库 Windows 发行包、源码、验证记录和用户手册](rag-builder/dist/1.1-rc1/)
