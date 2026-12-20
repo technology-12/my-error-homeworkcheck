@@ -319,42 +319,156 @@ function photoEditor(record) {
 }
 
 const variantMode = [["numbers","同原理换数据"],["context","换情境"],["contrast","容易混淆的对比题"]];
-async function checkAnswer(control) {
-  const form = control.closest("form");
-  const target = form.querySelector("#answer-draft");
-  const stem = form.elements.stem.value;
-  const answer = form.elements.answer.value;
-  target.hidden = false;
-  target.textContent = "正在复核解析…";
-  control.disabled = true;
-  try {
-    const draft = await requestAi({ task: "explain", stem, answer });
-    if (!form.isConnected || !dialog.open) return;
-    if (stem !== form.elements.stem.value || answer !== form.elements.answer.value) {
-      target.textContent = "题干或答案已修改，请重新复核。";
-      return;
+const answerDrafts = new WeakMap();
+
+function imageChoices(record, editing = false) {
+  if (!editing && !record?.photo) return "";
+  return `<label class="field">解题资料<select name="imageSource">
+    <option value="original">${editing ? "题干和当前照片（如有）" : "题干和原卷照片"}</option>
+    ${record?.cleanPhoto ? '<option value="crop">题干和精修图</option>' : ""}
+    <option value="text">仅文字</option></select></label>`;
+}
+
+function optionalPhoto(record) {
+  return record?.photo ? `<label class="field"><span><input type="checkbox" name="includeImage" style="width:auto">
+    同时发送原卷照片给 DeepSeek</span></label>` : "";
+}
+
+function solveControls(record, editing = false) {
+  return `${imageChoices(record, editing)}
+    <p class="meta">简单整数题可本机计算。调用 DeepSeek 时会发送所选资料、孩子作答和已有答案。整页有多题时，请在题干中指明题号。</p>
+    <div class="actions">${act(record?.answer ? "重新解题并复核" : "AI 解题", "extra-answer-ai", record?.id, "button primary")}</div>
+    <div class="solution" aria-live="polite" hidden></div>`;
+}
+
+function answerDialog(record) {
+  showDialog("家长查看答案", `<form data-solution data-id="${escape(record.id)}">
+    ${record.answer ? `<div class="notice preserve">${mathText(record.answer)}</div>` : ""}
+    ${record.stem ? `<p class="preserve">${mathText(record.stem)}</p>` : ""}
+    <img class="photo" hidden alt="将发送的题目配图">
+    ${solveControls(record)}
+    <div class="actions">${act("编辑原题", "capture", record.id, "quiet")}
+    ${record.photo ? act("裁剪配图", "extra-image", record.id, "quiet") : ""}
+    ${act("举一反三", "extra-variant", record.id, "quiet")}</div></form>`);
+  const form = dialog.querySelector("[data-solution]");
+  const cached = answerDrafts.get(record);
+  const previous = cached?.input.source || record.answerSource;
+  if (previous === "text" || (previous === "crop" && record.cleanPhoto)) {
+    if (form.elements.imageSource) form.elements.imageSource.value = previous;
+  }
+  function preview() {
+    const source = form.elements.imageSource?.value || "text";
+    const image = source === "crop" ? record.cleanPhoto : source === "original" ? record.photo : "";
+    const img = form.querySelector("img");
+    img.hidden = !image;
+    if (image) img.src = image;
+    form.querySelector(".solution").hidden = true;
+    const saved = answerDrafts.get(record);
+    if (saved && saved.input.source === source && sameQuestion(form, record, saved.input)) {
+      displayAnswer(form, record, saved.input, saved.draft);
     }
-    const value = [draft.explanation, draft.verification].filter(Boolean).join("\n").slice(0, 3500);
-    target.innerHTML = `<p class="notice preserve">${escape(value)}</p>`;
-    const apply = document.createElement("button");
-    apply.type = "button";
-    apply.className = "button secondary";
-    apply.textContent = "把草稿填入解析";
-    apply.addEventListener("click", () => {
-      if (stem !== form.elements.stem.value || answer !== form.elements.answer.value) {
-        target.textContent = "题干或答案已修改，请重新复核。";
+  }
+  form.elements.imageSource?.addEventListener("change", preview);
+  preview();
+}
+
+function answerSnapshot(form, record) {
+  const fields = form.elements;
+  const editing = form.dataset.form === "capture";
+  const file = fields.camera?.files[0] || fields.photo?.files[0];
+  const source = fields.imageSource?.value || "text";
+  const cleared = fields.clearPhoto?.checked;
+  if (source === "crop" && (file || cleared)) throw Error("原卷已变更，请选择当前照片或仅文字。");
+  const image = source === "crop" ? record?.cleanPhoto :
+    source === "original" ? file || (!cleared && record?.photo) : "";
+  return {
+    task: "explain", source, image: image || "",
+    stem: editing ? fields.stem.value : record.stem,
+    work: editing ? fields.work.value : record.work,
+    answer: editing ? fields.answer.value : record.answer || "",
+    grade: editing ? fields.studyGrade.value : recordGrade(record),
+    subject: editing ? fields.subject.value : record.subject || "数学",
+    topic: editing ? fields.topic.value : record.topic
+  };
+}
+
+function sameQuestion(form, record, input) {
+  if (!form.isConnected || !dialog.open || (record && findRecord(record.id) !== record)) return false;
+  const now = answerSnapshot(form, record);
+  return Object.keys(input).every(key => now[key] === input[key]);
+}
+
+function displayAnswer(form, record, input, draft) {
+  const target = form.querySelector(".solution");
+  target.hidden = false;
+  const sections = [
+    ["参考答案", draft.answer], ["已知条件", draft.conditions], ["分步讲解", draft.explanation],
+    ["验算与复核", draft.verification], ["孩子的作答", draft.comparison], ["家长可以这样问", draft.guidance]
+  ].filter(([, value]) => value);
+  const value = sections.map(([label, content]) => label + "\n" + content).join("\n\n");
+  target.innerHTML = `<p class="meta">${draft.local ? "本机计算 · 已完成验算" : "AI 草稿 · 请对照原题核实条件与结论"}</p>` +
+    sections.map(([label, content]) => `<h3>${label}</h3><p class="preserve">${mathText(content)}</p>`).join("");
+  const apply = document.createElement("button");
+  apply.type = "button";
+  apply.className = "button primary";
+  apply.textContent = form.hasAttribute("data-solution") ? "保存到本题" : "把草稿填入解析";
+  apply.onclick = async () => {
+    apply.disabled = true;
+    try {
+      if (!sameQuestion(form, record, input)) throw Error("资料已变更，请重新解题。");
+      if (input.answer && !confirm("用当前草稿替换已有答案与解析？")) return;
+      if (!form.hasAttribute("data-solution")) {
+        form.elements.answer.value = value;
+        form.generatedAnswer = { input, value };
+        target.hidden = true;
         return;
       }
-      form.elements.answer.value = value;
-      target.hidden = true;
-    });
-    target.append(apply);
-  } catch (error) { target.textContent = error.message; }
-  finally { control.disabled = false; }
+      await changeRecord(record.id, row => {
+        row.answer = value;
+        row.answerSource = input.image ? input.source : "text";
+      });
+      if (form.isConnected) dialog.close();
+      render();
+      flash("答案已保存，下次查看可直接打开。");
+    } catch (error) { flash(error.message); }
+    finally { apply.disabled = false; }
+  };
+  target.append(apply);
 }
+
+async function checkAnswer(control, record) {
+  const form = control.closest("form");
+  const target = form.querySelector(".solution");
+  target.hidden = false;
+  target.textContent = "正在核对条件与解题步骤…";
+  target.scrollIntoView({ block: "nearest" });
+  control.disabled = true;
+  try {
+    const input = answerSnapshot(form, record);
+    if (form.hasAttribute("data-solution")) answerDrafts.delete(record);
+    const image = input.image instanceof File ? await fileAsData(input.image) : input.image;
+    if (!sameQuestion(form, record, input)) throw Error("资料已变更，请重新解题。");
+    const draft = await requestAi({ ...input, image });
+    if (!sameQuestion(form, record, input)) throw Error("资料已变更，请重新解题。");
+    target.hidden = false;
+    if (draft.status === "missing") {
+      target.textContent = "还需要补充资料：" + draft.missing;
+      return;
+    }
+    if (form.hasAttribute("data-solution")) {
+      answerDrafts.set(record, { input, draft });
+    }
+    displayAnswer(form, record, input, draft);
+  } catch (error) {
+    target.hidden = false;
+    target.textContent = error.message;
+  } finally { control.disabled = false; }
+}
+
 function variantDialog(record) {
   showDialog("添加变式题", `<form data-extra="variant" data-id="${escape(record.id)}">
     <label class="field">出题方式<select name="style">${options(variantMode)}</select></label>
+    ${optionalPhoto(record)}
     <div class="actions">${act("用 AI 起草", "extra-variant-ai", record.id)}</div>
     <p class="meta">点击会把原题文字、卡点与年级提供给 DeepSeek。保存前请核对答案。</p>
     <label class="field">题干<textarea name="prompt" maxlength="1800" required></textarea></label>
@@ -428,7 +542,7 @@ async function extraAi(action, control, id) {
       const subject = record.subject || model.topics[record.topic].subject || "数学";
       const result = await requestAi({ task: "variant", stem: record.stem, cause: record.cause, topic: record.topic,
         grade, subject, book: recordBook(record), edition: model.isSenior(grade) ? subject === "数学" ? "人教 A 版" : "人教版" : "",
-        style: form.elements.style.value });
+        image: form.elements.includeImage?.checked ? record.photo : "", style: form.elements.style.value });
       if (!form.isConnected || !dialog.open) return;
       for (const name of ["prompt","answer","why"]) if (!form.elements[name].value.trim()) form.elements[name].value = result[name];
       form.dataset.ai = "1";
@@ -615,7 +729,8 @@ async function legacyImport(backup) {
 }
 
 async function extraAction(action, control, id, record) {
-  if (action === "answer-ai") { await checkAnswer(control); return; }
+  if (action === "answer" && record) { answerDialog(record); return; }
+  if (action === "answer-ai") { await checkAnswer(control, record); return; }
   if (action === "image-auto" && record?.photo) {
     control.disabled = true;
     try {
@@ -645,7 +760,15 @@ async function extraAction(action, control, id, record) {
     }
     if (action === "image-save" || action === "image-clear") {
       const cleanPhoto = action === "image-clear" ? "" : dialog.querySelector("#photo-editor").editor.value();
-      await changeRecord(id, row => { row.cleanPhoto = cleanPhoto; });
+      const invalidate = record.answerSource === "crop" && cleanPhoto !== record.cleanPhoto;
+      if (invalidate && !confirm("精修图将变更。清除依据旧图生成的解析并继续？")) return;
+      await changeRecord(id, row => {
+        row.cleanPhoto = cleanPhoto;
+        if (invalidate) {
+          row.answer = "";
+          delete row.answerSource;
+        }
+      });
       dialog.close();
     }
     if (action === "variant-remove") {

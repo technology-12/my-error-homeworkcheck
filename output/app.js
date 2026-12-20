@@ -399,7 +399,7 @@ function recordCard(record) {
     <div class="mistake-badges"><span class="pill${cause === "unknown" ? " warm" : ""}">${escape(learning.causes[cause])}</span>
       <span class="meta">${phase.label}</span></div>
     ${tagChips(recordTags(record))}
-    <div class="actions">${act("预览与分类", "preview", record.id, "quiet")}</div>
+    <div class="actions">${act("预览与分类", "preview", record.id, "quiet")}${act("查看答案", "extra-answer", record.id)}</div>
   </article>`;
 }
 
@@ -559,6 +559,7 @@ function diagnose(record) {
       ${topic.probes ? topic.probes.map((question, i) => qOptions(question, "probe" + i)).join("") : `<p class="meta">这个考点暂无内置小检验，可直接记下孩子的第一步。</p>`}
       <label class="field">孩子怎么想的 <small>选填，记一句原话或写出错的那一步</small><textarea name="note" maxlength="1000">${escape(record.note)}</textarea></label>
       <div class="ai-box">
+        ${optionalPhoto(record)}
         ${act("用 AI 辅助找错因", "ai-diagnose", record.id)}
         <p class="meta">仅在点击后把题干、作答文字和观察发给 DeepSeek。</p>
         <div class="ai-result" aria-live="polite" hidden></div>
@@ -627,7 +628,7 @@ function recordDetail(record) {
       ${record.cleanPhoto ? `<details><summary>对照原图</summary><img class="photo" src="${escape(record.photo)}" alt="原卷与手写作答"></details>` : ""}` : ""}
       ${record.stem ? `<p class="preserve">${mathText(record.stem)}</p>` : ""}
       ${record.work ? `<details${phase.phase === "transfer" ? "" : " open"}><summary>孩子原来的作答</summary><p class="preserve">${escape(record.work)}</p></details>` : ""}
-      ${record.answer ? `<details><summary>查看参考答案与解析</summary><p class="preserve">${mathText(record.answer)}</p></details>` : ""}
+      ${act(record.answer ? "查看参考答案与解析" : "家长查看答案", "extra-answer", record.id)}
       </section>
       ${phase.phase === "diagnose" ? diagnose(record) : phase.phase === "complete" ?
         `<section class="card tint"><h2>这道题已独立通过</h2><p>${last?.reviewRound === 2 ? "孩子已在两次分开的复查中独立完成新题。" : "孩子已经用一道新题验证了这个卡点。"}</p>
@@ -763,8 +764,7 @@ function captureDialog(record) {
       <label class="field">教材章节<input name="unit" maxlength="55" value="${escape(record?.unit)}"></label>
       <label class="field">题型<input name="questionType" maxlength="55" value="${escape(record?.questionType)}"></label></div>
     <label class="field">参考答案与解析<textarea name="answer" maxlength="3500">${escape(record?.answer)}</textarea></label>
-    <div class="actions">${act("让 AI 复核解析", "extra-answer-ai")}</div>
-    <p class="meta">只发送题干和当前填写的答案。AI 会提示有疑问的地方。</p><div id="answer-draft" hidden></div></details>
+    ${solveControls(record, true)}</details>
     <div class="actions"><button class="button primary">${record ? "保存修改" : "先存下来"}</button></div></form>`);
 }
 
@@ -1002,6 +1002,21 @@ async function submitForm(event) {
       const item = record ? { ...record, stem, work, photo, topic, customTopic } : newRecord(selected, stem, work, topic, customTopic, photo);
       if (record && photo !== record.photo) item.cleanPhoto = "";
       for (const key of ["unit", "questionType", "answer"]) item[key] = String(data.get(key) || "").trim();
+      if (form.generatedAnswer && item.answer === form.generatedAnswer.value) {
+        const original = form.generatedAnswer.input;
+        const now = answerSnapshot(form, record);
+        if (Object.keys(original).some(key => key !== "answer" && original[key] !== now[key])) {
+          throw Error("题目或图片已变更，请重新解题，或清空草稿再保存。");
+        }
+        item.answerSource = original.image ? original.source : "text";
+      } else if (item.answer !== record?.answer) {
+        delete item.answerSource;
+      } else if (record?.answerSource && (record.stem !== stem || record.work !== work ||
+          record.photo !== photo || record.subject !== subject || recordGrade(record) !== grade)) {
+        if (!confirm("原题或作答已变更。清除旧 AI 解析并保存？")) return;
+        item.answer = "";
+        delete item.answerSource;
+      }
       item.studyGrade = grade;
       item.subject = subject;
       item.book = book || model.topics[topic].book || "";
@@ -1130,7 +1145,7 @@ async function submitForm(event) {
 
 async function requestAi(input) {
   if (location.protocol === "file:") {
-    throw new Error("要使用 AI，请启动本地服务。Windows 双击 start-windows.cmd，再从浏览器打开工作台。");
+    throw new Error("请启动本地服务。Windows 双击 start-windows.cmd，Mac 双击启动错题本.command。");
   }
   const learningContext = child()?.aiMemory && ["diagnose", "variant", "summary", "explain", "learningReview"].includes(input.task) ?
     learning.context(records(), input.topic) : "";
@@ -1161,7 +1176,7 @@ async function assistWithAi(control, record, diagnoseMode) {
   try {
     let input;
     if (diagnoseMode) {
-      input = { task: "diagnose", stem: record.stem, work: record.work, topic: record.topic,
+      input = { task: "diagnose", image: data.has("includeImage") ? record.photo : "", stem: record.stem, work: record.work, topic: record.topic,
         grade: recordGrade(record), subject: record.subject, book: recordBook(record), ...observationData(record, data) };
     } else {
       const photo = pickedPhoto(data);
@@ -1216,8 +1231,11 @@ function pickedPhoto(data) {
 function invalidateAiDraft(field) {
   const form = field.closest("form");
   const name = field.name;
-  const updatesDiagnosis = form?.dataset.form === "diagnose" && ["observation", "probe0", "probe1", "note"].includes(name);
+  const updatesDiagnosis = form?.dataset.form === "diagnose" && ["observation", "probe0", "probe1", "note", "includeImage"].includes(name);
   const updatesPhoto = form?.dataset.form === "capture" && ["photo", "camera", "clearPhoto", "studyGrade", "subject"].includes(name);
+  if (updatesPhoto || (form?.dataset.form === "capture" && ["stem", "work", "answer", "imageSource", "topic"].includes(name))) {
+    form.querySelector(".solution").hidden = true;
+  }
   if ((!updatesDiagnosis && !updatesPhoto) || !aiRequests.has(form)) return;
   aiRequests.delete(form);
   aiDrafts.delete(form);

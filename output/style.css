@@ -242,3 +242,18 @@ dialog::backdrop { background: #172e28a1; }
 }
 
 .confidence-review { margin-bottom: 16px; }
+
+/* Parent answer review */
+[data-solution] .photo { max-height: min(32vh, 310px); }
+.solution {
+  margin: 16px 0;
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--paper);
+  border: 1px solid var(--stroke);
+  overflow-wrap: anywhere;
+}
+.solution h3 { margin: 18px 0 5px; font-size: 15px; }
+.solution .preserve { margin: 0 0 12px; line-height: 1.75; }
+.solution h3:first-of-type + p { font-size: 19px; font-weight: 600; }
+.solution .button { width: 100%; }
