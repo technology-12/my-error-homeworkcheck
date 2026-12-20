@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#f5f5f7">
+  <title>解题有方 · 家庭错题本</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="highschool-science.js"></script>
+  <script defer src="highschool.js"></script>
+  <script defer src="model.js"></script>
+  <script defer src="learning-path.js"></script>
+  <script defer src="qr.js"></script>
+  <script defer src="extras.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#home" aria-label="解题有方首页"><span class="mark" aria-hidden="true">解</span><span>解题有方<small>家庭错题本</small></span></a>
+      <nav aria-label="主要导航">
+        <a href="#home"><span aria-hidden="true">◈</span>今日</a>
+        <a href="#book"><span aria-hidden="true">▤</span>错题本</a>
+        <a href="#insights"><span aria-hidden="true">◎</span>家长诊断</a>
+        <a href="#learning"><span aria-hidden="true">≋</span>学习日志</a>
+        <a href="#study"><span aria-hidden="true">◷</span>陪练计划</a>
+        <a href="#print"><span aria-hidden="true">▧</span>打印</a>
+        <a href="#sources"><span aria-hidden="true">↗</span>题源</a>
+      </nav>
+      <button class="side-backup quiet" data-action="backup">数据与备份</button>
+    </aside>
+    <div class="workspace">
+      <header class="topbar">
+        <p id="date"></p>
+        <div class="top-actions">
+          <button class="quiet mobile-backup" data-action="backup">备份</button>
+          <button class="quiet" data-action="share" id="share-button">手机同步</button>
+          <label class="sr-only" for="child">当前孩子</label>
+          <select id="child"></select>
+          <button class="quiet" data-action="add-child">＋ 档案</button>
+        </div>
+      </header>
+      <main id="main" tabindex="-1"><p>正在打开错题本…</p></main>
+    </div>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <div id="status" role="status" aria-live="polite" class="toast" hidden></div>
+</body>
+</html>

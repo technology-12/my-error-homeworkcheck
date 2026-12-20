@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#f4f6f8">
+<title>知库 · 家庭私人知识库</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/qr.js"></script>
+<script defer src="/app.js"></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <a class="brand" href="#home" data-action="home"><span class="brand-mark">知</span><span>知库<small>家庭私人知识库</small></span></a>
+    <nav aria-label="主要导航">
+      <button data-action="home" class="nav-current"><span>⌂</span>我的知识库</button>
+      <button data-action="tasks"><span>≋</span>构建任务</button>
+      <button data-action="settings"><span>⚙</span>数据与设置</button>
+    </nav>
+    <div class="sidebar-bottom"><div class="local-dot"></div><div><strong>家庭本地空间</strong><small>资料由自己的电脑保管</small></div></div>
+  </aside>
+  <div class="workspace">
+    <header class="topbar"><div class="crumb" id="crumb">我的知识库</div><div class="top-actions">
+      <span id="engine-indicator" class="engine-pill">本地服务</span>
+      <button id="connect-phone" data-action="pair" class="button secondary"><span class="phone-symbol">▯</span> 连接手机</button>
+    </div></header>
+    <main id="main" tabindex="-1"><div class="loading">正在打开家庭知识库…</div></main>
+  </div>
+</div>
+<dialog id="modal" aria-labelledby="modal-title"></dialog>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<input id="file-picker" type="file" multiple accept=".pdf,.docx,.xlsx,.txt,.md,.csv,.json,.jsonl,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff,.heic,.heif" hidden>
+<input id="camera-picker" type="file" accept="image/*" capture="environment" hidden>
+<input id="search-photo" type="file" accept="image/*" hidden>
+<input id="scan-album" type="file" multiple accept="image/*" hidden>
+<input id="scan-picker" type="file" accept="image/*" capture="environment" hidden>
+<input id="folder-picker" type="file" webkitdirectory multiple hidden>
+<input id="backup-picker" type="file" accept=".zip" hidden>
+</body>
+</html>

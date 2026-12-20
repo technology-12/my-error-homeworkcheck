@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#205dcc">
+<link rel="manifest" href="./homework.webmanifest"><title>解题有方</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f2f5fa;color:#183048;font:16px/1.6 system-ui,sans-serif;margin:0;overflow-wrap:anywhere;--brand:#205dcc}
+main{max-width:640px;margin:auto;padding:14px;padding:calc(15px + env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) calc(32px + env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left))}
+h1,h2,p{margin:0 0 10px}h1{font-size:26px}h2{font-size:21px}
+header,nav,.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+header{justify-content:space-between}
+a,summary{color:var(--brand)}
+button,.file,input,select,textarea{font:inherit;max-width:100%;min-width:0;border-radius:12px;min-height:46px;border:1px solid #dce4ee;padding:10px;background:white;color:inherit}
+button,.file{font-weight:600;color:var(--brand);cursor:pointer;text-align:center;white-space:normal}
+nav button{flex:1 1 64px;padding-inline:3px}
+.row>*{flex:1 1 106px}
+.primary{background:var(--brand);color:white}
+article,section,details{padding:16px;background:white;border-radius:18px;margin:13px 0;border:1px solid #dee6ee}
+article p{white-space:pre-wrap}
+.hero{background:linear-gradient(120deg,var(--brand),#183550);color:white;padding:20px}
+strong{display:block;font-size:30px;margin-bottom:14px}
+label,small{display:block;margin:10px 0}
+small,#status{color:#506780;font-size:14px}
+input,select,textarea{display:block;width:100%;background:#f9fbfe}
+textarea{min-height:95px;resize:vertical}
+.file{position:relative;overflow:hidden}
+.file input{position:absolute;inset:0;opacity:0}
+img{display:block;max-width:100%;margin:auto;border-radius:10px}
+.thumb{max-height:200px;object-fit:contain}
+#msg:not(:empty){background:#fff1cb;color:#713e0a;padding:12px;border-radius:12px;margin:10px 0}
+[hidden]{display:none!important}
+@media(max-width:355px){article,section{padding:11px}}
+canvas{display:block;max-width:100%;height:auto;cursor:crosshair}
+#preview img:has(+canvas){display:none}
+#recognize{width:100%;margin-top:12px}
+#angle{padding:0}
+#tools button{white-space:normal}
+.check{display:flex;align-items:center;gap:8px}
+.check input{width:21px;min-height:21px;flex:none}
+#batchList article{background:#f6f9fd}
+#batchList img{max-height:230px}
+button:disabled{opacity:.55}
+</style></head>
+<body><main><header><h1>解题有方</h1><a href="./index.html">切换工具</a></header>
+<nav id="nav"></nav><div id="msg" role="status"></div>
+<div id="view"><section>正在打开本机资料…<p>若一直停留在这里，请在系统浏览器打开，允许网站保存数据，退出无痕模式。请勿清除网站数据。</p><a href="./homework.html">重新打开</a></section></div>
+<div id="status">数据仅存在当前浏览器，请定期备份。</div>
+<details><summary>页面打不开、显示不全或找不到资料？</summary>
+<p>聊天窗口中请从右上角菜单选择在浏览器打开。首次访问需要联网。电脑分享的网址需要电脑开机，手机连接同一 Wi-Fi。</p>
+<p>请关闭桌面网站模式、恢复默认网页缩放，收起键盘后上下滚动，也可旋转手机。无法拍照时请使用系统相机拍照后再选图。</p>
+<p>请使用原来的浏览器、网址和设备。换机或切换浏览器前先导出备份。</p></details>
+</main>
+<script>const mode="homework";</script>
+<script src="./concepts.js"></script>
+<script src="./vendor/fflate.js"></script>
+<script src="./documents.js"></script>
+<script src="./batch.js"></script>
+<script src="./app.js"></script></body></html>
