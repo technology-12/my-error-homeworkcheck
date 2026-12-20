@@ -37,7 +37,7 @@ def enhance(image):
 
     def alignment(angle):
         rotated = ink.rotate(angle)
-        projection = list(rotated.resize((1, ink.height), Image.Resampling.BOX).getdata())
+        projection = rotated.resize((1, ink.height), Image.Resampling.BOX).tobytes()
         return sum((b-a)**2 for a, b in zip(projection, projection[1:]))
 
     baseline = alignment(0)

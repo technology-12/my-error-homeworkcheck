@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unicodedata
 from pathlib import Path
+import figures
 from scans import pdf_lock, enhance
 
 ROOT = Path(__file__).resolve().parent
@@ -155,7 +156,9 @@ def structured_rows(rows, page=1):
         if not body:
             body = "\n".join(f"{key}: {value}" for key, value in fields.items() if key not in ANSWER_FIELDS and value)
         if body:
-            yield record(title or f"第 {index} 条", body, page, answer, tags=tags)
+            item = record(title or f"第 {index} 条", body, page, answer, tags=tags)
+            item["caption"] = fields.get("caption") or fields.get("图形条件", "")
+            yield item
 
 
 VISION = ROOT.parent / "MacOS" / "ZhikuVision"
@@ -250,6 +253,30 @@ def word_text(node):
     return content
 
 
+def pdf_regions(page, textpage, text):
+    """Only infer single-column question bands with unambiguous text coordinates."""
+    try:
+        if page.get_rotation() or len(text)!=textpage.count_chars():
+            return {}
+        markers = list(QUESTION.finditer(text))
+        if not 2 <= len(markers) <= 80:
+            return {}
+        width, height = page.get_size()
+        starts = []
+        for marker in markers:
+            pos = marker.start(1) if marker.group(1) else marker.start(2)
+            left, _, _, top = textpage.get_charbox(pos)
+            y = max(0,round((height-top-3)*10000/height))
+            if left>width*.32 or (starts and y-starts[-1][1]<300) or y>=9850:
+                return {}
+            starts.append(("第 "+(marker.group(1) or marker.group(2))+" 题",y))
+        if len(set(name for name,_ in starts))!=len(starts):
+            return {}
+        return {name:[0,y,10000,end] for (name,y),(_,end) in zip(starts, starts[1:]+[("",10000)])}
+    except (ValueError, IndexError, AttributeError, RuntimeError):
+        return {}
+
+
 def pages(path, mode, start=1, read_image=recognize):
     suffix = path.suffix.lower()
     if suffix in IMAGES:
@@ -263,8 +290,11 @@ def pages(path, mode, start=1, read_image=recognize):
         with Image.open(path) as image:
             for i in range(start-1, min(getattr(image, "n_frames", 1), 500)):
                 image.seek(i)
-                text, warning = read_image(enhance(ImageOps.exif_transpose(image)))
-                yield i + 1, text_records(text, i + 1, mode, warning)
+                photo = ImageOps.exif_transpose(image)
+                text, warning = read_image(enhance(photo))
+                rows = text_records(text, i + 1, mode, warning)
+                figures.attach_page(rows, photo, i + 1, scanned=True)
+                yield i + 1, rows
         return
     if suffix == ".pdf":
         import pypdfium2 as pdfium
@@ -281,10 +311,22 @@ def pages(path, mode, start=1, read_image=recognize):
                     textpage = page.get_textpage()
                     try:
                         text = textpage.get_text_range()
+                        regions = pdf_regions(page,textpage,text)
                     finally:
                         textpage.close()
                     photo = None
-                    if len(text.strip()) < 15:
+                    scanned = len(text.strip()) < 15
+                    graphic = False
+                    if not scanned:
+                        for obj in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE, pdfium.raw.FPDF_PAGEOBJ_PATH]):
+                            try:
+                                left, bottom, right, top = obj.get_bounds()
+                            except (AttributeError,RuntimeError):
+                                continue
+                            if right-left >= 35 and top-bottom >= 25:
+                                graphic = True
+                                break
+                    if scanned or graphic or figures.REFERENCE.search(text):
                         bitmap = page.render(scale=min(2, 3000/max(page.get_size())))
                         try:
                             photo = bitmap.to_pil().copy()
@@ -292,7 +334,7 @@ def pages(path, mode, start=1, read_image=recognize):
                             bitmap.close()
                     page.close()
                 warning = ""
-                if photo is not None:
+                if scanned:
                     extracted, warning = read_image(enhance(photo))
                     numbers = QUESTION.findall(extracted)
                     if ("系统 OCR 已提取" in warning and mode != "text" and len(numbers) <= 1
@@ -307,6 +349,8 @@ def pages(path, mode, start=1, read_image=recognize):
                     rows = [record("独立答案区", text, i+1, reason="请核对答案区与题号的对应关系。" + warning)]
                 else:
                     rows = text_records(text, i+1, mode, warning)
+                if photo is not None:
+                    figures.attach_page(rows, photo, i+1, scanned or graphic, regions)
                 yield i+1, rows
         finally:
             with pdf_lock:
@@ -320,6 +364,32 @@ def pages(path, mode, start=1, read_image=recognize):
         text = "\n".join(word_text(p._p) for p in doc.paragraphs)
         has_math = bool(doc.element.xpath(".//m:oMath"))
         rows = text_records(text, 1, mode, "请对照 Word 原文核对内嵌公式和图示。" if doc.inline_shapes or has_math else "") if text else []
+        if not rows and doc.inline_shapes:
+            rows.append(record("Word 配图", "", 1, reason="请补充题干。"))
+        # Assign inline pictures only when the enclosing question number is unique.
+        title = ""
+        for paragraph in doc.paragraphs:
+            markers = list(QUESTION.finditer(word_text(paragraph._p)))
+            if markers:
+                title = "第 " + (markers[-1].group(1) or markers[-1].group(2)) + " 题"
+            links = paragraph._p.xpath(".//a:blip/@r:embed")
+            if not links:
+                continue
+            targets = rows if len(rows)==1 else [r for r in rows if r["title"]==title]
+            if len(targets)!=1 or len(markers)>1:
+                for target in targets or rows:
+                    target["pending"] = True
+                continue
+            target = targets[0]
+            target["pending"] = True
+            for link in links:
+                pictures = target.setdefault("figures", [])
+                if len(pictures) >= figures.MAX_FIGURES:
+                    break
+                try:
+                    pictures.append(figures.make(figures.decode(doc.part.related_parts[link].blob), 1))
+                except (KeyError, ValueError, OSError):
+                    target["reason"] = "请从 Word 原文补充配图。"
         for table in doc.tables:
             for row in table.rows:
                 value = " | ".join("\n".join(word_text(p._p) for p in cell.paragraphs) for cell in row.cells)

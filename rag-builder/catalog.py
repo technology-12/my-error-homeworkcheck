@@ -14,6 +14,8 @@ import zipfile
 from collections import defaultdict
 from pathlib import Path
 
+import figures
+import figure_ai
 from embeddings import Embeddings, MODEL
 from parsers import QUESTION, infer_tags, SUPPORTED, normalize, pages, ocr_available, recognize, vision_available, rapid_available
 from ocr_engine import AdvancedOCR
@@ -73,6 +75,9 @@ class Catalog:
             CREATE TABLE IF NOT EXISTS vectors(item TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,provider TEXT NOT NULL,vector BLOB NOT NULL);
             CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(id UNINDEXED,library UNINDEXED,terms);
             """)
+            conn.execute("BEGIN IMMEDIATE")
+            figures.install(conn)
+            figure_ai.install(conn)
             if recover:
                 conn.execute("UPDATE documents SET status='queued' WHERE status='running'")
         if start:
@@ -181,10 +186,12 @@ class Catalog:
         with self.connect() as conn:
             result["documents"] = [dict(row) for row in conn.execute("SELECT d.*, (SELECT count(*) FROM items WHERE document=d.id) items FROM documents d WHERE library=? ORDER BY created DESC", (library,))]
             stats = conn.execute("""SELECT count(*) items,coalesce(sum(reason!=''),0) review,
-                    coalesce(sum(body!=''),0) AS "indexed",coalesce(sum(body!='' AND answer='' AND title NOT IN ('独立答案区','试卷说明')),0) missing_answers,
+                    coalesce(sum(body!='' OR caption!='' OR EXISTS(SELECT 1 FROM figures f WHERE f.item=items.id)),0) AS "indexed",coalesce(sum(body!='' AND answer='' AND title NOT IN ('独立答案区','试卷说明')),0) missing_answers,
                     coalesce(sum(body=''),0) empty_body,
                     coalesce(sum(body!='' AND tags=''),0) untagged,
-                    count(*)-count(DISTINCT CASE WHEN body!='' THEN hash ELSE id END) duplicates
+                    coalesce(sum(visual LIKE '?%'),0) figure_review,
+                    coalesce(sum(visual!='' AND visual NOT LIKE '?%'),0) illustrated,
+                    count(*)-count(DISTINCT CASE WHEN body!='' THEN hash||visual ELSE id END) duplicates
                     FROM items WHERE library=?""", (library,)).fetchone()
             result["stats"] = dict(stats)
             result["stats"]["semantic"] = conn.execute("SELECT count(*) FROM vectors v JOIN items i ON i.id=v.item WHERE i.library=? AND provider=?", (library, MODEL)).fetchone()[0]
@@ -287,7 +294,7 @@ class Catalog:
             reason = f"按题号匹配自第 {page} 页，请核对答案。" + row["reason"]
             conn.execute("UPDATE items SET answer=?,reason=?,updated=? WHERE id=?", (answer, reason, time.time(), row["id"]))
             conn.execute("UPDATE search_index SET terms=? WHERE id=?",
-                         (tokenize(" ".join([title, row["body"], answer, row["tags"]])), row["id"]))
+                         (tokenize(" ".join([title, row["body"], answer, row["tags"], row["caption"]])), row["id"]))
 
             remaining[section_id] -= 1
         if not any(remaining.values()) and remaining and len(candidates) < len(questions):
@@ -308,10 +315,10 @@ class Catalog:
         return self.ocr.recognize(image, recognize)
 
     def vector_for(self, entry):
-        if not entry.get("body"):
+        if not (entry.get("body") or entry.get("caption")):
             return None
         try:
-            return self.embedding.encode(" ".join([entry.get("title",""), entry["body"], entry.get("tags","")]))
+            return self.embedding.encode(" ".join([entry.get("title",""), entry["body"], entry.get("caption",""), entry.get("tags","")]))
         except Exception:
             self.embedding.state = "error"
             self.embedding.message = "本地语义计算失败，已保留关键词索引。请在设置中重试。"
@@ -324,8 +331,13 @@ class Catalog:
         answer = str(entry.get("answer") or "")[:100000]
         tags = str(entry.get("tags") or "")[:300]
         reason = str(entry.get("reason") or "")[:500]
-        conn.execute("INSERT INTO items VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                     (key, doc["library"], doc["id"], page, title, body, answer, tags, reason, digest(body), time.time()))
+        caption = normalize(entry.get("caption", ""))[:1000]
+        conn.execute("INSERT INTO items(id,library,document,page,title,body,answer,tags,reason,hash,updated,caption) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                     (key, doc["library"], doc["id"], page, title, body, answer, tags, reason, digest(body), time.time(), caption))
+        pictures = entry.get("figures", [])
+        pending = entry.get("pending", bool(figures.REFERENCE.search(body) and not pictures))
+        if pictures or pending:
+            figures.save(conn, key, pictures, pending)
         self.index(conn, key, doc["library"], title, body, answer, tags, vector, fresh=True)
         return key
 
@@ -333,8 +345,9 @@ class Catalog:
         if not fresh:
             conn.execute("DELETE FROM search_index WHERE id=?", (key,))
             conn.execute("DELETE FROM vectors WHERE item=?", (key,))
-        if body.strip():
-            conn.execute("INSERT INTO search_index VALUES(?,?,?)", (key, library, tokenize(" ".join([title, body, answer, tags]))))
+        caption = conn.execute("SELECT caption FROM items WHERE id=?", (key,)).fetchone()[0]
+        if body.strip() or caption:
+            conn.execute("INSERT INTO search_index VALUES(?,?,?)", (key, library, tokenize(" ".join([title, body, answer, tags, caption]))))
             if vector:
                 conn.execute("INSERT INTO vectors VALUES(?,?,?)", (key, MODEL, vector))
 
@@ -352,8 +365,10 @@ class Catalog:
             "missing": "i.answer='' AND i.body!='' AND i.title NOT IN ('独立答案区','试卷说明')",
             "empty": "i.body=''",
             "untagged": "i.tags='' AND i.body!=''",
+            "figure_review": "i.visual LIKE '?%'",
+            "illustrated": "i.visual!='' AND i.visual NOT LIKE '?%'",
             "duplicates": """i.body!='' AND EXISTS (SELECT 1 FROM items other WHERE
-                other.library=i.library AND other.hash=i.hash AND other.id!=i.id)""",
+                other.library=i.library AND other.hash=i.hash AND other.visual=i.visual AND other.id!=i.id)""",
         }
         if issue:
             if issue not in filters:
@@ -365,14 +380,14 @@ class Catalog:
             total = conn.execute("SELECT count(*) FROM items i WHERE " + where, args).fetchone()[0]
             rows = conn.execute("SELECT i.*,d.name source FROM items i JOIN documents d ON d.id=i.document WHERE " +
                                 where + " ORDER BY " + order + " LIMIT ? OFFSET ?", (*args, min(100,max(1,limit)), max(0,offset))).fetchall()
-        return {"total": total, "items": [dict(row) for row in rows]}
+            return {"total": total, "items": [dict(row, figures=figures.metadata(conn,row["id"])) for row in rows]}
 
     def edit_item(self, key, values):
         title, body = normalize(values.get("title")), normalize(values.get("body"))
         answer, tags = normalize(values.get("answer")), normalize(values.get("tags"))
-        if not title or not body or len(title) > 200 or len(body) > 100000 or len(answer) > 100000 or len(tags) > 300:
+        if not title or len(title) > 200 or len(body) > 100000 or len(answer) > 100000 or len(tags) > 300:
             raise ValueError("请填写有效标题和正文。")
-        vector = self.vector_for({"title":title,"body":body,"tags":tags})
+
         with self.job, self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM items WHERE id=?", (key,)).fetchone()
@@ -380,6 +395,19 @@ class Catalog:
                 raise ValueError("内容已不存在。")
             if "updated" in values and values["updated"] != row["updated"]:
                 raise ValueError("此条内容已在其他设备更新，请刷新后再校对。")
+            caption = normalize(values.get("caption",row["caption"]))
+            if len(caption)>1000:
+                raise ValueError("图形描述不超过 1000 字。")
+            if "figures" in values:
+                pictures = figures.edit(conn, row, values["figures"], self.files)
+                pending = not values.get("figuresConfirmed") and bool(pictures or figures.REFERENCE.search(body) or row["visual"])
+                figures.save(conn,key,pictures,pending)
+            elif not row["visual"] and body != row["body"] and figures.REFERENCE.search(body):
+                figures.save(conn,key,[],True)
+            if not body and not conn.execute("SELECT 1 FROM figures WHERE item=?",(key,)).fetchone():
+                raise ValueError("请填写题干或附上本题图片。")
+            conn.execute("UPDATE items SET caption=? WHERE id=?", (caption,key))
+            vector = self.vector_for({"title":title,"body":body,"tags":tags,"caption":caption})
             reason = "" if values.get("confirmed") else row["reason"] or "标记为待校对。"
             if reason:
                 conn.execute("UPDATE documents SET status='review' WHERE id=? AND status='ready'", (row["document"],))
@@ -425,6 +453,9 @@ class Catalog:
                 first["body"] = left.strip()
                 first["reason"] = "已拆分，请核对答案和标签。" + first["reason"]
                 new = dict(first, title="拆分题", body=right.strip(), answer="", tags=infer_tags(right))
+                if first["visual"] or first["caption"]:
+                    new.update(figures=figures.current(conn, first["id"]), pending=True)
+                    conn.execute("UPDATE items SET visual='?'||id WHERE id=?", (first["id"],))
                 self.insert_item(conn, {"id":first["document"], "library":library}, new,
                                  first["page"], self.vector_for(new))
             elif action == "merge" and len(rows) >= 2:
@@ -435,6 +466,16 @@ class Catalog:
                 first["tags"] = " / ".join(dict.fromkeys(filter(None, (r["tags"] for r in rows))))
                 pages = "、".join(str(r["page"]) for r in rows)
                 first["reason"] = "已合并原资料第 " + pages + " 页，请核对内容、配图与答案。"
+                pictures = {}
+                for row in rows:
+                    for pic in figures.current(conn, row["id"]):
+                        pictures.setdefault((pic["sha"],pic["page"]),pic)
+                if pictures or any(row["visual"] for row in rows):
+                    figures.save(conn,first["id"],list(pictures.values()),True)
+                first["caption"] = "\n".join(dict.fromkeys(r["caption"] for r in rows if r["caption"]))
+                if len(first["caption"])>1000:
+                    raise ValueError("合并后图形描述过长，请精简。")
+                conn.execute("UPDATE items SET caption=? WHERE id=?", (first["caption"],first["id"]))
                 for other in rows[1:]:
                     conn.execute("DELETE FROM search_index WHERE id=?", (other["id"],))
                     conn.execute("DELETE FROM items WHERE id=?", (other["id"],))
@@ -476,23 +517,26 @@ class Catalog:
     def search(self, library, query, limit=12):
         return self.lookup(library, query, limit)["items"]
 
-    def lookup(self, library, query, limit=12, similar="", answered=False, document="", complete=False):
+    def lookup(self, library, query, limit=12, similar="", answered=False, document="", complete=False, picture=None):
         self.get_library(library)
         with self.connect() as conn:
             excluded = ""
+            features = [picture] if picture else []
             if similar:
-                seed = conn.execute("SELECT body,tags,hash FROM items WHERE id=? AND library=?",
+                seed = conn.execute("SELECT body,tags,hash,visual,caption FROM items WHERE id=? AND library=?",
                                     (similar, library)).fetchone()
-                if not seed or not seed["body"]:
+                features = [r[0] for r in conn.execute("SELECT feature FROM figures WHERE item=?", (similar,))] if seed else []
+                if not seed or not (seed["body"] or seed["caption"] or features):
                     raise ValueError("请先补充题干。")
-                query = seed["tags"] + " " + seed["body"]
-                excluded = seed["hash"]
+                query = " ".join([seed["tags"],seed["caption"],seed["body"]])
+                excluded = seed["hash"] + seed["visual"]
             query = normalize(query)[:1000]
-            if not query:
+            features = [v for v in features if v and any(v)]
+            if not query and not features:
                 return {"items": [], "mode": "keyword"}
             terms = list(dict.fromkeys(tokenize(query).split()))
             search_terms = ([term for term in terms if len(term) > 1] or terms)[:100]
-            conditions = ["i.library=?", "i.hash!=?"]
+            conditions = ["i.library=?", "i.hash||i.visual!=?"]
             args = [library, excluded]
             if complete:
                 conditions.append("i.document IN (SELECT id FROM documents WHERE status IN ('ready','review'))")
@@ -516,7 +560,7 @@ class Catalog:
             vectors = conn.execute("""SELECT v.item,v.vector FROM vectors v JOIN items i ON i.id=v.item
                 WHERE v.provider=? AND """ + where, (MODEL, *args))
             first = vectors.fetchmany(512)
-            if first:
+            if first and query:
                 mode = "fallback"
                 try:
                     encoded = self.embedding.encode(query, query=True)
@@ -537,14 +581,26 @@ class Catalog:
                                 matches[key].append("语义")
                 except Exception:
                     mode = "fallback"
+            if features:
+                visual_scores = {}
+                candidates = conn.execute("""SELECT f.item,f.feature FROM figures f
+                    JOIN items i ON i.id=f.item WHERE """ + where, args)
+                for candidate in candidates:
+                    key = candidate["item"]
+                    score = max(figures.similarity(v, candidate["feature"]) for v in features)
+                    if score >= 0.50:
+                        visual_scores[key] = max(visual_scores.get(key,0), score)
+                for key, score in sorted(visual_scores.items(), key=lambda pair: -pair[1])[:100]:
+                    scores[key] += 0.09 * score**3
+                    matches[key].append("图形相似")
             query_hash = digest(query)
             # Full stems can rank outside a capped BM25 shortlist on large worksheets.
-            if not similar:
+            if not similar and query:
                 exact = conn.execute("SELECT i.id FROM items i WHERE i.hash=? AND " + where +
-                                     " AND i.body!='' ORDER BY (i.answer!='') DESC, i.updated DESC LIMIT 1",
-                                     (query_hash, *args)).fetchone()
-                if exact:
-                    scores[exact["id"]] += 1
+                                     " AND i.body!='' ORDER BY (i.answer!='') DESC, i.updated DESC LIMIT 100",
+                                     (query_hash, *args))
+                for row in exact:
+                    scores[row["id"]] += 0.001
             topics = set(infer_tags(query).split(" / ")) - {"数学", "化学", "生物", "物理", ""}
             if similar:
                 topics.update(seed["tags"].split(" / ")[1:])
@@ -558,18 +614,20 @@ class Catalog:
                 if common:
                     scores[key] += 0.012
                     matches[key].append("共同标签 · " + sorted(common)[0])
-                if query_hash == row["hash"]:
-                    scores[key] += 1
-                    matches[key].insert(0, "原题")
+                if query and query_hash == row["hash"]:
+                    scores[key] += 0.03 if features else 1
+                    matches[key].insert(0, "题干相同" if row["visual"] else "原题")
                 results.append(dict(row, matched=matches[key]))
             selected = []
             for item in sorted(results, key=lambda item: scores[item["id"]], reverse=True):
-                if item["hash"] not in hashes:
+                identity = (item["hash"],item["visual"])
+                if identity not in hashes:
+                    item["figures"] = figures.metadata(conn,item["id"])
                     selected.append(item)
-                    hashes.add(item["hash"])
+                    hashes.add(identity)
                 if len(selected) >= min(50, max(1, limit)):
                     break
-            return {"items": selected, "mode": mode}
+            return {"items": selected, "mode": mode, "visualSearch":bool(features)}
 
     def prepare_model(self):
         if not self.model_job.acquire(blocking=False):
@@ -578,7 +636,7 @@ class Catalog:
             try:
                 self.embedding.prepare()
                 with self.connect() as conn:
-                    records = [dict(row) for row in conn.execute("SELECT i.* FROM items i LEFT JOIN vectors v ON v.item=i.id WHERE i.body!='' AND (v.item IS NULL OR v.provider != ?)", (MODEL,))]
+                    records = [dict(row) for row in conn.execute("SELECT i.* FROM items i LEFT JOIN vectors v ON v.item=i.id WHERE (i.body!='' OR i.caption!='') AND (v.item IS NULL OR v.provider != ?)", (MODEL,))]
                 self.index_job = True
                 for row in records:
                     vector = self.vector_for(row)

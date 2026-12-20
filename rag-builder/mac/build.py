@@ -59,7 +59,7 @@ def build(arch):
     mac.mkdir(exist_ok=True,parents=True)
     res.mkdir(exist_ok=True,parents=True)
     shutil.copytree(rt,res/'runtime',dirs_exist_ok=True)
-    for name in ['backup.py','catalog.py','curriculum.json','embeddings.py','ocr_engine.py','parsers.py','scans.py','server.py']:
+    for name in ['backup.py','catalog.py','curriculum.json','embeddings.py','figures.py','figure_ai.py','ocr_engine.py','parsers.py','scans.py','server.py']:
         shutil.copyfile(base/name,res/name)
     shutil.copyfile(base/'mac/service.py',res/'service.py')
     shutil.copytree(base/'web',res/'web',dirs_exist_ok=True)

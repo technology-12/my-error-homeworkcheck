@@ -9,6 +9,7 @@ import time
 import zipfile
 from pathlib import Path
 
+import figures
 from catalog import LIMIT, MODES, uid
 from parsers import SUPPORTED, normalize
 
@@ -30,12 +31,19 @@ def export_library(catalog, library, document=""):
             items = conn.execute("SELECT * FROM items WHERE library=? AND (?='' OR document=?)", (library,document,document))
             for doc in documents:
                 archive.write(catalog.files / doc["storage"], "originals/" + doc["storage"])
+            stored = set()
+            for pic in conn.execute("""SELECT f.sha,f.photo FROM figures f JOIN items i ON i.id=f.item
+                                        WHERE i.library=? AND (?='' OR i.document=?)""", (library,document,document)):
+                if pic["sha"] not in stored:
+                    archive.writestr("figures/"+pic["sha"]+".jpg",pic["photo"])
+                    stored.add(pic["sha"])
             manifest = {"format": FORMAT, "name": meta["name"], "mode": meta["mode"], "created": time.time(),
                         "documents": documents, "index": "rebuild-on-import"}
             archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
             with archive.open("questions.jsonl", "w") as stream:
                 for item in items:
-                    stream.write((json.dumps(dict(item), ensure_ascii=False) + "\n").encode())
+                    entry = dict(item, figures=figures.metadata(conn,item["id"]))
+                    stream.write((json.dumps(entry, ensure_ascii=False) + "\n").encode())
         return path
     except Exception:
         path.unlink(missing_ok=True)
@@ -92,6 +100,7 @@ def restore_library(catalog, path):
                         Path(str(entry["name"]).replace("\\","/")).name[:200],target.name,sha.hexdigest(),info.file_size,status,page,
                         str(entry.get("error",""))[:240],time.time()))
                     docs[old] = {"id":key,"library":library}
+                restored_size = 0
                 with archive.open("questions.jsonl") as stream:
                     for line in stream:
                         if not line.strip():
@@ -99,6 +108,24 @@ def restore_library(catalog, path):
                         item = json.loads(line)
                         if item.get("document") not in docs:
                             raise ValueError("备份内容引用了不存在的资料。")
+                        refs = item.pop("figures", [])
+                        if not isinstance(refs, list) or len(refs) > figures.MAX_FIGURES:
+                            raise ValueError("配图列表无效。")
+                        item.pop("pending", None)
+                        if "visual" in item:
+                            item["pending"] = str(item["visual"]).startswith("?")
+                        item["figures"] = []
+                        for ref in refs:
+                            if not isinstance(ref,dict) or not re.fullmatch("[a-f0-9]{64}", str(ref.get("sha",""))):
+                                raise ValueError("配图索引无效。")
+                            image_info = archive.getinfo("figures/"+ref["sha"]+".jpg")
+                            restored_size += image_info.file_size
+                            if image_info.file_size > 5*1024**2 or restored_size > ARCHIVE_LIMIT:
+                                raise ValueError("配图超出恢复容量。")
+                            pic = figures.unpack(archive.read(image_info),ref["page"],ref.get("bounds"))
+                            if pic["sha"] != ref["sha"]:
+                                raise ValueError("配图校验失败。")
+                            item["figures"].append(pic)
                         catalog.insert_item(conn, docs[item["document"]], item,
                                             max(1,min(1_000_000,int(item["page"]))), vector=None)
             # Keywords are already available; dense model indices can be built separately.

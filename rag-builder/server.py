@@ -24,6 +24,8 @@ DEPENDENCIES = Path(__file__).resolve().parent / ".runtime-deps"
 if DEPENDENCIES.is_dir():
     sys.path.insert(0,str(DEPENDENCIES))
 
+import figures
+import figure_ai
 from backup import export_library, restore_library, snapshot, history, history_path
 from catalog import Catalog, LIMIT
 from parsers import CURRICULUM
@@ -156,10 +158,10 @@ def make_server(catalog, port=8766, host="0.0.0.0"):
                 raise ValueError("文件或请求超过允许大小。")
             return size
 
-        def body(self):
+        def body(self, maximum=512 * 1024):
             if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 raise ValueError("需要 JSON 请求。")
-            size = self.length(512 * 1024)
+            size = self.length(maximum)
             value = json.loads(self.rfile.read(size))
             if not isinstance(value, dict):
                 raise ValueError("请求格式不正确。")
@@ -209,7 +211,21 @@ def make_server(catalog, port=8766, host="0.0.0.0"):
                 if method == "GET" and path == "/api/curriculum":
                     return self.json(200, CURRICULUM)
                 if method == "GET" and path == "/api/libraries":
-                    return self.json(200, {"libraries":catalog.libraries(),"engine":catalog.status()})
+                    engine = catalog.status()
+                    if self.is_local():
+                        with catalog.connect() as conn:
+                            engine["visionBudget"] = figure_ai.status(conn)
+                    return self.json(200, {"libraries":catalog.libraries(),"engine":engine})
+                if method=="POST" and path=="/api/figure-budget" and self.is_local():
+                    daily = self.body()["daily"]
+                    if type(daily) is not int or not 0 <= daily <= 200:
+                        raise ValueError("每日上限应为 0 到 200 次。")
+                    with catalog.connect() as conn:
+                        conn.execute("UPDATE vision_usage SET daily=? WHERE id=1", (daily,))
+                    return self.json(200, {"ok":True})
+                if method=="POST" and path=="/api/figure-analysis" and self.is_local():
+                    data = self.body()
+                    return self.json(200, figure_ai.analyze(catalog,data["id"],data["slot"],data["updated"]))
                 if method == "POST" and path == "/api/libraries":
                     body = self.body()
                     return self.json(201, catalog.create(body.get("name"),body.get("mode","auto")))
@@ -235,12 +251,18 @@ def make_server(catalog, port=8766, host="0.0.0.0"):
                         with Image.open(io.BytesIO(self.rfile.read(size))) as image:
                             if image.width * image.height > 50000000:
                                 raise ValueError("照片过大，请裁剪到题目区域。")
-                            text, warning = catalog.read_image(enhance(ImageOps.exif_transpose(image)))
+                            original = ImageOps.exif_transpose(image)
+                            feature = figures.feature(original)
+                            if params.get("shape")=="1":
+                                if not feature:
+                                    raise ValueError("没有检测到轮廓，请换个选区。")
+                                return self.json(200, {"feature":feature.hex()})
+                            text, warning = catalog.read_image(enhance(original))
                     except (OSError, Image.DecompressionBombError):
                         raise ValueError("无法读取照片，请选择 JPG 或 PNG 图片。")
-                    if not text.strip():
+                    if not text.strip() and not feature:
                         raise ValueError(warning or "未识别到文字，请靠近题目重拍。")
-                    return self.json(200, {"text":text, "warning":warning})
+                    return self.json(200, {"text":text, "warning":warning, "feature":feature.hex()})
                 if method == "POST" and path == "/api/restore" and self.is_local():
                     size = self.length(1024 * 1024 * 1024)
                     with tempfile.NamedTemporaryFile(delete=False,suffix=".zip") as target:
@@ -292,6 +314,13 @@ def make_server(catalog, port=8766, host="0.0.0.0"):
                             return self.json(202,{"ok":True})
                         if action=="items" and method=="GET":
                             return self.json(200,catalog.items(key,params.get("document",""),params.get("review")=="1",int(params.get("offset","0")),issue=params.get("issue",""),complete=params.get("complete")=="1"))
+                        if action=="search" and method=="POST":
+                            data = self.body()
+                            picture = bytes.fromhex(data["feature"])
+                            if len(picture)!=256:
+                                raise ValueError("图片特征无效，请重选照片。")
+                            return self.json(200,catalog.lookup(key, data.get("query",""), answered=data.get("answered",False),
+                                            document=data.get("document",""),complete=True,picture=picture))
                         if action=="search" and method=="GET":
                             return self.json(200, catalog.lookup(key, params.get("q",""), int(params.get("limit","12")),
                                 params.get("similar",""), params.get("answered")=="1", params.get("document",""),complete=params.get("complete")=="1"))
@@ -311,10 +340,30 @@ def make_server(catalog, port=8766, host="0.0.0.0"):
                                 return self.stream_file(backup,"family-knowledge-"+key[:8]+".zip",True)
                             finally:
                                 backup.unlink(missing_ok=True)
+                if len(segments)==4 and segments[:2]==["api","figures"] and method=="GET":
+                    with catalog.connect() as conn:
+                        pic = conn.execute("SELECT photo FROM figures WHERE item=? AND slot=?",
+                                           (segments[2],int(segments[3]))).fetchone()
+                    if not pic:
+                        return self.json(404,{"error":"配图已移除。"})
+                    self.send_response(200)
+                    self.headers_common()
+                    self.send_header("Content-Type","image/jpeg")
+                    self.send_header("Content-Length",str(len(pic["photo"])))
+                    self.end_headers()
+                    return self.wfile.write(pic["photo"])
                 if len(segments)==3 and segments[:2]==["api","files"] and method=="GET":
                     file,name = catalog.file(segments[2])
                     if "page" in params:
-                        data = preview(file, int(params["page"]))
+                        number = int(params["page"])
+                        if file.suffix==".pdf":
+                            data = preview(file, number)
+                        else:
+                            img = figures.source_image(file,number)
+                            img.thumbnail((1800,1800))
+                            output = io.BytesIO()
+                            img.save(output,"JPEG",quality=90)
+                            data = output.getvalue()
                         self.send_response(200)
                         self.headers_common()
                         self.send_header("Content-Type", "image/jpeg")
@@ -332,7 +381,7 @@ def make_server(catalog, port=8766, host="0.0.0.0"):
                         catalog.delete_document(doc["id"])
                     return self.json(200,{"ok":True})
                 if len(segments)==3 and segments[:2]==["api","items"] and method=="POST":
-                    catalog.edit_item(segments[2],self.body())
+                    catalog.edit_item(segments[2],self.body(12 * 1024**2))
                     return self.json(200,{"ok":True})
                 return self.json(404,{"error":"找不到这个页面或功能。"})
             except (BrokenPipeError,ConnectionResetError):

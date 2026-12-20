@@ -3,9 +3,9 @@
 const $ = id => document.getElementById(id);
 const main = $("main"), modal = $("modal"), toast = $("toast");
 const state = { view:"home", library:"", detail:null, libraries:[], engine:{}, host:false, tab:"files",
-  items:[], total:0, offset:0, issue:"", similar:"", searchMode:"", answered:false, review:false, document:"", query:"", busy:false, uploads:[], auto:true };
+  items:[], total:0, offset:0, issue:"", similar:"", searchMode:"", feature:"", visualSearch:false, answered:false, review:false, document:"", query:"", busy:false, uploads:[], auto:true };
 let toastTimer, readVersion = 0, requestVersion = 0;
-const issues = {missing:"缺少答案", empty:"正文为空", untagged:"缺少标签", duplicates:"重复题组"};
+const issues = {missing:"缺少答案", empty:"正文为空", untagged:"缺少标签", duplicates:"重复题组", figure_review:"配图待核对", illustrated:"已确认配图"};
 const scanQueue = [];
 let scanName="";
 let curriculum=[];
@@ -85,13 +85,24 @@ function uploadMarkup() {
     ${state.uploads.some(row=>row.failed && row.file) ? button("重试失败文件","retry-upload") : ""}
     <div class="upload-status" id="upload-status">${state.uploads.map(row=>`<div class="row"><div class="row-main"><strong>${esc(row.name)}</strong><p>${esc(row.message)}</p></div>${row.failed ? tag(row.file?"待重试":"请重新选择","pill-warn") : ""}</div>`).join("")}</div></div>`;
 }
+function figureUrl(row, pic) {
+  return `/api/figures/${row.id}/${pic.slot}?v=${pic.sha}`;
+}
+function figureStrip(row, print=false) {
+  const pending=row.visual?.startsWith("?");
+  if(print && pending)return "<p>配图待核对，请对照原页。</p>";
+  return (pending ? tag("配图待核对","pill-warn") : "")+
+    (row.figures || []).map(pic=>`<img class="question-picture" ${print?"":'loading="lazy"'} src="${figureUrl(row,pic)}" alt="第 ${pic.page} 页配图">`).join("");
+}
 function renderCard(row,search=false) {
   return `<article class="card content-card"><div class="card-top"><span class="muted">${esc(row.source)} · 第 ${row.page} 页</span>${row.reason?tag("待校对","pill-warn"):tag("已录入","pill-success")}</div>
     ${search ? '<span class="match">'+esc(row.matched.join(" · "))+'</span>' : ""}
     <label class="pick"><input type="checkbox" data-pick="${row.id}" ${selection.has(row.id)?"checked":""}>${esc(row.title)}</label><p class="excerpt">${esc(row.body || "请对照原文件补充内容。")}</p>
+    ${figureStrip(row)}
+    ${row.caption?`<p class="excerpt">图示 · ${esc(row.caption)}</p>`:""}
     ${row.tags ? tag(row.tags) : ""}${row.answer ? "<span class='muted'>含参考答案</span>" : ""}
     ${row.reason ? '<p class="muted">'+esc(row.reason)+'</p>' : ""}
-    <div class="actions">${button(search?"查看匹配内容":"查看与校对","edit",row.id,"secondary")}${row.body ? button("找同类题","similar",row.id,"quiet") : ""}</div></article>`;
+    <div class="actions">${button(search?"查看匹配内容":"查看与校对","edit",row.id,"secondary")}${row.body || row.figures?.length ? button("找同类题","similar",row.id,"quiet") : ""}</div></article>`;
 }
 function topicOptions() {
   const groups=new Map();
@@ -117,9 +128,9 @@ function paper(){
   const rows=Array.from(selection.values());
   dialog("练习卷预览",`<div class="actions panel">${button("打印 / 另存为 PDF","print","","primary")}
     <label class="check"><input type="checkbox" id="print-answers" checked>附答案页</label></div>
-    <p class="notice">按勾选顺序排版文字题。含图题请对照原页，公式以提取的文本显示。</p><div class="paper"><h2>${esc(state.detail.name)} · 练习卷</h2>
+    <p class="notice">练习卷附已确认的配图。请先核对图片中是否含答案或学生笔迹。</p><div class="paper"><h2>${esc(state.detail.name)} · 练习卷</h2>
     <p>姓名 __________　 日期 __________</p>
-    ${rows.map((row,n)=>`<section><strong>${n+1}.</strong> ${esc(row.body)}<div class="space"></div></section>`).join("")}
+    ${rows.map((row,n)=>`<section><strong>${n+1}.</strong> ${esc(row.body)}${figureStrip(row,true)}<div class="space"></div></section>`).join("")}
     <div id="key-page"><h2>参考答案与出处</h2>
     ${rows.map((row,n)=>`<section><strong>${n+1}.</strong> ${esc(row.answer || "原资料未附答案")}
       <p class="muted">${esc(row.source)} · 第 ${row.page} 页 ${row.reason?" · 待核对":""}</p></section>`).join("")}</div></div>`);
@@ -153,21 +164,23 @@ function renderSearch() {
     `<option value="${doc.id}" ${state.document===doc.id?"selected":""}>${esc(doc.name)}</option>`).join("");
   return `<section class="card panel"><h2>${state.similar?"查找同类题":"搜索知识库"}</h2>
     <form id="search-form">
-      <div class="searchbar"><input name="query" value="${esc(state.query)}" placeholder="输入知识点或题干" required maxlength="1000">
+      <div class="searchbar"><input name="query" value="${esc(state.query)}" placeholder="输入知识点或题干" ${state.feature?"":"required"} maxlength="1000">
       <button class="button primary">搜索</button></div>
       <div class="actions panel">${button("拍照 / 图片搜题","photo-search")}
         <select class="compact" name="source" aria-label="选择来源"><option value="">全部资料</option>${sources}</select>
         <label class="check"><input type="checkbox" name="answered" ${state.answered?"checked":""}>仅含答案</label>
       </div>
     </form>
-    <p class="muted">${captions[state.searchMode] || "可拍摄单题，核对识别文字后搜索。照片仅用于本次识别。"}
-    ${state.similar?" · 已排除原题及相同题干":""}</p></section>
-    ${state.query ? (state.items.length?`<div class="card-grid">${state.items.map(row=>renderCard(row,true)).join("")}</div>`:empty("未找到匹配内容","试试缩短题干、换一个知识点或放宽筛选条件。")):""}`;
+    ${state.feature ? button("移除搜索图片","clear-picture","","quiet") : ""}
+    <p class="muted">${state.visualSearch?"已比较本地图片轮廓，外观相似的题目可能考点不同。":captions[state.searchMode] || "可拍摄单题或单独的图形，支持纯图片搜索。"}
+    ${state.similar?" · 已排除原题及相同图文":""}</p></section>
+    ${state.query || state.visualSearch ? (state.items.length?`<div class="card-grid">${state.items.map(row=>renderCard(row,true)).join("")}</div>`:empty("未找到匹配内容","试试缩短题干、换一个知识点或放宽筛选条件。")):""}`;
 }
 function qualityReport(stats) {
-  const counts = {empty:stats.empty_body, missing:stats.missing_answers, duplicates:stats.duplicates, untagged:stats.untagged};
+  const counts = {figure_review:stats.figure_review, illustrated:stats.illustrated, empty:stats.empty_body, missing:stats.missing_answers, duplicates:stats.duplicates, untagged:stats.untagged};
   return Object.entries(counts).map(([id,count])=>`<div class="row">
     <div class="row-main"><strong>${issues[id]}</strong>
+      ${id==="figure_review"?"<p>打开题目，保留本题配图或从原页框选。核对前同文题分别保留。</p>":""}
       ${id==="duplicates"?"<p>统计多出的条目，查看时会列出每组的全部来源。</p>":""}
       ${id==="missing"?"<p>教材段落和讲义也可能包含在内。</p>":""}</div>
     ${count?button("查看 "+count+" 条","issue",id,"quiet"):tag("0 条","pill-success")}</div>`).join("");
@@ -195,6 +208,7 @@ function renderTasks() {
     (state.libraries.length ? `<section class="card panel">${state.libraries.map(row=>`<div class="row"><div class="row-main"><strong>${esc(row.name)}</strong><p>${row.files} 份资料 · ${row.items} 条内容 · 待校对 ${row.review}</p></div>${tag(row.jobs?row.jobs+" 项任务":"暂无进行中",row.jobs?"pill-blue":"") }${button("查看","open",row.id,"quiet")}</div>`).join("")}</section>` : empty("暂无构建任务","先建立一个知识库并上传资料。",button("新建","new","","primary")));
 }
 function renderSettings() {
+  const budget=state.engine.visionBudget;
   return pageHead("数据与设置","管理本地检索引擎、手机连接和知识库备份。")+
     `<div class="settings-grid"><section class="card"><h2>本地检索</h2><p>${state.engine.mode==="hybrid"?"本机 BGE 中文模型已就绪。新资料自动建立向量索引，搜索时同时匹配关键词和语义。":"关键词索引已经可用。准备免费的本地 BGE 模型后，可增加语义搜索；独立版已内置推理组件，首次使用需联网下载约 95 MB 的模型。"}</p>
         ${state.engine.message ? `<div class="notice">${esc(state.engine.message)}</div>`:""}
@@ -202,6 +216,11 @@ function renderSettings() {
       <section class="card"><h2>本地资料处理</h2><p>${state.engine.rapid?"内置 RapidOCR 中文离线识别，未读出文字时尝试 Windows 系统 OCR。请核对手写、公式和图示。":state.engine.vision?"已启用 Apple Vision 离线识别，支持照片和扫描 PDF。复杂公式、手写和图示请对照原件校对。":state.engine.ocr?"当前提供本地图片文字识别入口。复杂公式和图示需对照原文校对。":"当前设备未准备图片 OCR；可导入文字资料并手动校对。"}</p><p>可用磁盘空间 ${bytes(state.engine.free_bytes||0)}</p>
         ${state.engine.advanced_ocr?.message ? `<div class="notice">${esc(state.engine.advanced_ocr.message)}</div>` : ""}
         ${state.host && !state.engine.vision && !state.engine.advanced_ocr?.ready ? button("精细公式识别（实验）","ocr-model"):""}</section>
+      ${budget?`<section class="card"><h2>可选 AI 读图</h2>
+      <p>${budget.configured?"已配置 DeepSeek":"在电脑设置 DEEPSEEK_API_KEY 或在工程根目录配置 key.md"}。导入和搜题均在本机处理。只有在电脑校对时点「AI 读图」并确认，才会联网。</p>
+      <form id="figure-budget"><label class="field">每日请求上限（0 关闭）<input name="daily" type="number" min="0" max="200" required value="${budget.daily}"></label>
+      <p>今日已尝试 ${budget.used} 次。失败也计次，缓存命中免费。实际费用按模型用量结算。</p>
+      <button class="button secondary">保存额度</button></form></section>`:""}
       <section class="card"><h2>手机连接</h2><p>通过同一家庭网络扫码连接。电脑关闭服务后手机暂时无法访问。</p>${state.host?button("连接手机","pair")+button("撤销手机配对","revoke","","quiet"):""}</section>
       <section class="card"><h2>备份恢复</h2><p>在知识库详情中可以导出完整资料与结构化内容。恢复备份会新增一个知识库。</p>${state.host?button("恢复备份","restore")+button("回收站与自动备份","history"):"请在电脑端恢复。"}</section></div>`;
 }
@@ -222,7 +241,7 @@ async function refresh(renderPage=true) {
 async function openLibrary(id) {
   selection.clear();
   state.view="library"; state.library=id; state.tab="files"; state.detail=null; state.query="";state.items=[];state.document="";state.review=false;state.offset=0;state.uploads=pendingUploads.get(id) || [];
-  state.issue=""; state.similar=""; state.searchMode=""; state.answered=false;
+  state.issue=""; state.similar=""; state.searchMode="";state.feature="";state.visualSearch=false; state.answered=false;
   render(); await refresh();
 }
 async function loadItems() {
@@ -237,16 +256,19 @@ async function loadItems() {
   }
   state.items=data.items;state.total=data.total;render();
 }
-async function search(query,similar="") {
+async function search(query,similar="",feature=similar?"":state.feature) {
   const library=state.library;
   const version=++requestVersion;
   const params=new URLSearchParams({complete:"1",q:similar?"":query,similar,answered:state.answered?"1":"0",document:state.document});
-  const result=await api("/api/libraries/"+library+"/search?"+params);
+  const path="/api/libraries/"+library+"/search";
+  const result=feature ? await post(path,{query,feature,document:state.document,answered:state.answered}) : await api(path+"?"+params);
   if(state.library!==library || state.tab!=="search" || version!==requestVersion)return;
   state.query=query;
   state.similar=similar;
   state.items=result.items;
   state.searchMode=result.mode;
+  state.feature=feature;
+  state.visualSearch=result.visualSearch;
   render();
 }
 function openNew() {
@@ -267,15 +289,27 @@ async function pair() {
 function editDialog(id) {
   const row=state.items.find(item=>item.id===id);
   if(!row)return;
-  const image=/\.(png|jpe?g|webp|bmp|tiff?)$/i.test(row.source);
+  const image=/\.(png|jpe?g|webp|bmp|tiff?|heic|heif)$/i.test(row.source);
   const answerPage=/第 (\d+) 页/.exec(row.reason)?.[1];
   const compare=answerPage && /\.pdf$/i.test(row.source) && Number(answerPage)!==row.page;
   dialog("查看与校对",`<p class="muted">${esc(row.source)} · 第 ${row.page} 页　<a href="/api/files/${row.document}#page=${row.page}" target="_blank" rel="noopener">打开原始文件</a></p>
     ${/\.pdf$/i.test(row.source)?`<a href="/api/files/${row.document}?page=${row.page}" target="_blank" rel="noopener"><img class="photo" src="/api/files/${row.document}?page=${row.page}" alt="原页预览，点击放大"></a>`:""}
-    ${image?`<img class="photo" src="/api/files/${row.document}" alt="原始资料">`:""}
+    ${image?`<img class="photo" src="/api/files/${row.document}?page=${row.page}" alt="原始资料">`:""}
     ${row.reason?`<p class="notice warn">${esc(row.reason)}</p>`:""}
     <form id="edit-form" data-id="${row.id}"><label class="field">标题<input name="title" required maxlength="200" value="${esc(row.title)}"></label>
-    <label class="field">正文<textarea name="body" required maxlength="100000">${esc(row.body)}</textarea></label>
+    <label class="field">正文（纯图片题可留空）<textarea name="body" maxlength="100000">${esc(row.body)}</textarea></label>
+    <details class="figure-editor" ${row.visual?"open":""}><summary>本题配图与图形条件</summary>
+      <div id="bound-pictures"></div>
+      <div class="actions">
+        ${image || /\.pdf$/i.test(row.source)?'<button id="crop-start" type="button" class="button secondary">从原页框选</button>':""}
+        <button id="attach-picture" type="button" class="button secondary">补充图片</button>
+        <input id="figure-file" hidden type="file" accept="image/*">
+      </div>
+      ${cropControls()}
+      <label class="field">图形条件与考点<small>会加入文字检索。只填写题设或标记明确给出的条件。</small>
+        <textarea name="caption" maxlength="1000" placeholder="例如 AB 垂直 BC，已知两条直角边，求斜边">${esc(row.caption)}</textarea></label>
+      <label class="check"><input type="checkbox" name="figuresConfirmed" ${row.visual && !row.visual.startsWith("?")?"checked":""}>已核对配图，或确认本题无需配图</label>
+    </details>
     ${row.body?button("在正文光标处拆分","split",row.id,"quiet"):""}
     ${compare?`<details><summary>对照第 ${answerPage} 页答案</summary>
       <img class="photo" loading="lazy" src="/api/files/${row.document}?page=${answerPage}" alt="答案页"></details>`:""}
@@ -283,6 +317,169 @@ function editDialog(id) {
     <label class="field">高中理科 · 人教版常用知识点${topicOptions()}</label>
     <label class="field">标签<input name="tags" maxlength="300" value="${esc(row.tags)}" placeholder="知识点、学科、章节"></label>
     <label class="check"><input name="confirmed" type="checkbox" ${row.reason?"":"checked"}>已核对原文</label><div class="actions"><button class="button primary">保存</button>${row.reason && state.tab==="items"?'<button class="button secondary" name="next">确认并校对下一条</button>':""}</div></form>`);
+  setupFigures(row);
+}
+
+function cropControls() {
+  return `<div id="crop-box" hidden>
+        <p class="muted">依次点图中左上角和右下角。点错可重新选择。</p>
+        <canvas id="figure-canvas"></canvas>
+        <button type="button" id="keep-crop" class="button primary" disabled>保留选区</button><button type="button" class="button quiet" id="cancel-crop">取消框选</button>
+      </div>`;
+}
+
+function setupFigures(row) {
+  const form=$("edit-form");
+  const list=$("bound-pictures");
+  const confirmed=form.elements.figuresConfirmed;
+  const photos=row.figures.map(pic=>({ref:{slot:pic.slot},src:figureUrl(row,pic),page:pic.page}));
+  form.figureRefs=()=>photos.map(photo=>photo.ref);
+  const initialConfirmation=confirmed.checked;
+  form.illustrationsChanged=()=>initialConfirmation!==confirmed.checked ||
+    photos.length!==row.figures.length || photos.some((pic,i)=>pic.ref.slot!==row.figures[i].slot);
+  function drawList(){
+    list.replaceChildren();
+    photos.forEach((pic,index)=>{
+      const block=document.createElement("div");
+      const img=document.createElement("img");
+      img.className="question-picture";
+      img.src=pic.src;
+      img.alt="配图 "+(index+1);
+      const remove=document.createElement("button");
+      remove.type="button";
+      remove.textContent="移除配图";
+      remove.className="button quiet danger";
+      remove.onclick=()=>{
+        photos.splice(index,1);
+        confirmed.checked=false;
+        drawList();
+      };
+      block.append(img,"第 "+pic.page+" 页",remove);
+      if(state.host && pic.ref.slot!==undefined){
+        const analyze=document.createElement("button");
+        analyze.type="button";
+        analyze.className="button secondary";
+        analyze.textContent="AI 读图";
+        analyze.onclick=async()=>{
+          const budget=state.engine.visionBudget;
+          if(!budget?.daily || !budget.configured)return showToast("请先到数据与设置配置密钥和每日读图额度。");
+          if(form.elements.body.value!==row.body)return showToast("请先保存修改后的题干。");
+          if(!confirm("将这一张已保存的配图与题干发送给 DeepSeek，最多请求 1 次。请先确认画面中没有个人信息。"))return;
+          analyze.disabled=true;
+          try{
+            const result=await post("/api/figure-analysis",{id:row.id,slot:pic.ref.slot,updated:row.updated});
+            if(!block.isConnected || !modal.open || form.elements.body.value!==row.body)return;
+            const draft=document.createElement("p");
+            draft.textContent=(result.cached?"已缓存 · ":"AI 草稿 · ")+result.description;
+            const use=document.createElement("button");
+            use.type="button";
+            use.className="button secondary";
+            use.textContent="核对后加入图形条件";
+            use.onclick=()=>{
+              const field=form.elements.caption;
+              const next=[field.value,result.description].filter(Boolean).join("\n");
+              if(next.length>1000)return showToast("请先精简图形条件。");
+              field.value=next;
+              use.remove();
+              draft.remove();
+            };
+            block.append(draft,use);
+          }catch(error){showToast(error.message);}
+          finally{analyze.disabled=false;}
+        };
+        block.append(analyze);
+      }
+      list.append(block);
+    });
+  }
+  function append(pic){
+    if(photos.length>=12)return showToast("每题最多 12 张配图。");
+    photos.push(pic);
+    confirmed.checked=false;
+    drawList();
+  }
+  drawList();
+  const upload=$("figure-file");
+  $("attach-picture").onclick=()=>upload.click();
+  upload.onchange=async()=>{
+    const file=upload.files[0];
+    if(!file)return;
+    upload.value="";
+    if(file.size>25*1024**2)return showToast("请使用 25 MB 以内的照片。");
+    const url=URL.createObjectURL(file);
+    form.uploading=true;
+    upload.disabled=true;
+    try{
+      const image=new Image();
+      image.src=url;
+      await image.decode();
+      const canvas=document.createElement("canvas");
+      const scale=Math.min(1,1600/Math.max(image.width,image.height));
+      canvas.width=Math.max(1,Math.round(image.width*scale));
+      canvas.height=Math.max(1,Math.round(image.height*scale));
+      const ctx=canvas.getContext("2d");
+      ctx.fillStyle="white";
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.drawImage(image,0,0,canvas.width,canvas.height);
+      const src=canvas.toDataURL("image/jpeg",.9);
+      if(form.isConnected)append({src,ref:{data:src.split(",")[1]},page:row.page});
+    }catch{showToast("图片读取失败，请换用 JPG 或 PNG。");}
+    finally{form.uploading=false;upload.disabled=false;URL.revokeObjectURL(url);}
+  };
+  setupCrop(modal.querySelector("img.photo"),(crop,coords)=>{
+    append({src:crop.toDataURL("image/jpeg"),ref:{bounds:coords},page:row.page});
+  });
+}
+
+function setupCrop(image,onCrop) {
+  const start=$("crop-start");
+  if(!start)return;
+  const canvas=$("figure-canvas"), box=$("crop-box"), keep=$("keep-crop");
+  const ctx=canvas.getContext("2d");
+  $("cancel-crop").onclick=()=>{box.hidden=true;};
+  let first=null,bounds=null;
+  start.onclick=()=>{
+    if(!image.naturalWidth)return showToast("请等待原页加载，或直接补充图片。");
+    const scale=Math.min(1,1800/Math.max(image.naturalWidth,image.naturalHeight));
+    canvas.width=Math.round(image.naturalWidth*scale);
+    canvas.height=Math.round(image.naturalHeight*scale);
+    ctx.drawImage(image,0,0,canvas.width,canvas.height);
+    first=bounds=null;
+    keep.disabled=true;
+    box.hidden=false;
+    box.scrollIntoView({block:"nearest"});
+  };
+  canvas.onclick=event=>{
+    const rect=canvas.getBoundingClientRect();
+    const x=Math.round((event.clientX-rect.left)*canvas.width/rect.width);
+    const y=Math.round((event.clientY-rect.top)*canvas.height/rect.height);
+    ctx.drawImage(image,0,0,canvas.width,canvas.height);
+    ctx.strokeStyle="#1768d4";
+    ctx.lineWidth=3*canvas.width/rect.width;
+    keep.disabled=true;
+    if(!first){
+      first=[x,y];
+      ctx.strokeRect(x,y,4,4);
+      return;
+    }
+    const left=Math.min(first[0],x),top=Math.min(first[1],y);
+    const w=Math.abs(x-first[0]),h=Math.abs(y-first[1]);
+    first=null;
+    if(w<12 || h<12)return showToast("选区太小，请重新点两个对角。");
+    bounds=[left,top,left+w,top+h];
+    ctx.strokeRect(left,top,w,h);
+    keep.disabled=false;
+  };
+  keep.onclick=()=>{
+    const crop=document.createElement("canvas");
+    crop.width=bounds[2]-bounds[0];
+    crop.height=bounds[3]-bounds[1];
+    ctx.drawImage(image,0,0,canvas.width,canvas.height);
+    crop.getContext("2d").drawImage(canvas,-bounds[0],-bounds[1]);
+    const coords=bounds.map((n,i)=>Math.round(10000*n/(i%2?canvas.height:canvas.width)));
+    onCrop(crop,coords);
+    box.hidden=true;
+  };
 }
 function showScans() {
   if(!modal.open)dialog("连续拍摄",'<div id="scan-list"></div>');
@@ -323,9 +520,46 @@ async function photoQuery(file) {
   try {
     const result=await api("/api/recognize",{method:"POST",body:file});
     if(!modal.open || current!==$("modal-title"))return;
-    dialog("核对搜题文字",`<form id="photo-form"><p class="notice">${esc(result.warning)}</p>
-      <label class="field">保留要搜索的题干，最多 1000 字<textarea name="query" required maxlength="1000">${esc(result.text.slice(0,1000))}</textarea></label>
+    dialog("图片搜题",`<form id="photo-form"><p class="notice">${esc(result.warning)}</p>
+      <img class="question-picture" id="query-photo" alt="本次搜索图片">
+      <button type="button" class="button secondary" id="crop-start">框选要比较的图形</button>
+      ${cropControls()}
+      ${result.feature?`<label class="check"><input type="checkbox" name="feature" checked value="${result.feature}">同时比较图形轮廓</label>`:""}
+      <label class="field">可修改题干，清空文字后仅按图搜索<textarea name="query" maxlength="1000">${esc(result.text.slice(0,1000))}</textarea></label>
       <button class="button primary">在库中搜索</button></form>`);
+    const form=$("photo-form");
+    const preview=$("query-photo");
+    const src=URL.createObjectURL(file);
+    const cropButton=$("crop-start");
+    preview.onload=()=>URL.revokeObjectURL(src);
+    preview.onerror=()=>{
+      URL.revokeObjectURL(src);
+      preview.hidden=cropButton.hidden=true;
+    };
+    preview.src=src;
+    setupCrop(preview,async crop=>{
+      const submit=form.querySelector("button:not([type])");
+      submit.disabled=cropButton.disabled=true;
+      try{
+        const blob=await new Promise(resolve=>crop.toBlob(resolve,"image/jpeg",.94));
+        const picture=await api("/api/recognize?shape=1",{method:"POST",body:blob});
+        if(!form.isConnected || !modal.open)return;
+        let field=form.elements.feature;
+        if(!field){
+          const label=document.createElement("label");
+          label.className="check";
+          label.innerHTML='<input type="checkbox" name="feature">同时比较图形轮廓';
+          cropButton.after(label);
+          field=form.elements.feature;
+        }
+        field.value=picture.feature;
+        field.checked=true;
+        preview.src=crop.toDataURL("image/jpeg");
+        cropButton.hidden=true;
+        form.querySelector(".notice").textContent="已选好图形，可保留或清空题干。";
+      } catch(error){showToast(error.message);}
+      finally{submit.disabled=cropButton.disabled=false;}
+    });
   } catch(error) {
     if(current===$("modal-title"))modal.close();
     throw error;
@@ -418,7 +652,7 @@ async function doAction(action,id) {
   if(action==="reload-content"){
     await refresh(false);
     if(state.tab==="items")await loadItems();
-    else if(state.query)await search(state.query,state.similar);
+    else if(state.query || state.visualSearch)await search(state.query,state.similar);
     else render();
     return;
   }
@@ -454,7 +688,9 @@ async function doAction(action,id) {
   if(action==="split"){
     const row=state.items.find(item=>item.id===id);
     const fields=$("edit-form").elements;
-    if(["title","body","answer","tags"].some(key=>row[key]!==fields[key].value)){
+    const edit=$("edit-form");
+    if(edit.illustrationsChanged() ||
+       ["title","body","answer","tags","caption"].some(key=>row[key]!==fields[key].value)){
       throw new Error("请先保存刚才的修改，再打开题目拆分。");
     }
     const pos=fields.body.selectionStart;
@@ -485,6 +721,10 @@ async function doAction(action,id) {
     return;
   }
   if(action==="retry-upload"){await upload([],true);return;}
+  if(action==="clear-picture"){
+    await search(state.query,"","");
+    return;
+  }
   if(action==="photo-search"){$("search-photo").click();return;}
   if(action==="similar"){
     const seed=state.items.find(row=>row.id===id);
@@ -507,7 +747,7 @@ async function doAction(action,id) {
   if(action==="home"||action==="tasks"||action==="settings"){state.view=action;await refresh();return;}
   if(action==="open"){await openLibrary(id);return;}
   if(action==="tab"){
-    state.issue="";state.similar="";state.searchMode="";state.answered=false;
+    state.issue="";state.similar="";state.searchMode="";state.feature="";state.visualSearch=false;state.answered=false;
     state.tab=id; state.query="";state.items=[];state.offset=0;state.document="";state.review=false;
     if(id==="items"){await refresh(false);await loadItems();}else await refresh();return;
   }
@@ -558,31 +798,47 @@ document.addEventListener("submit",async event=>{
   const data=new FormData(form);
   const submitter=event.submitter;if(submitter)submitter.disabled=true;
   try{
-    if(form.id==="tag-form"){await organize("tag",Array.from(selection.values()),{tag:data.get("tags")});}
+    if(form.id==="figure-budget"){
+      await post("/api/figure-budget",{daily:Number(data.get("daily"))});
+      await refresh();
+      showToast("读图额度已更新。");
+    }
+    else if(form.id==="tag-form"){await organize("tag",Array.from(selection.values()),{tag:data.get("tags")});}
     else if(form.id==="new-form"){
       const item=await post("/api/libraries",{name:data.get("name"),mode:data.get("mode")});modal.close();await openLibrary(item.id);
     }else if(form.id==="rename-form"){await post("/api/libraries/"+state.library,{name:data.get("name")});modal.close();await refresh();}
     else if(form.id==="search-form" || form.id==="photo-form"){
+      if(form.querySelector("#crop-box:not([hidden])"))throw new Error("请先保留选区或取消框选。");
       const query=String(data.get("query")).trim();
-      if(!query)throw new Error("请输入题干或知识点。");
+      const feature=form.id==="photo-form"?data.get("feature")||"":state.feature;
+      if(!query && !feature)throw new Error("请输入题干或选择配图。");
       const filters=new FormData($("search-form"));
       state.document=filters.get("source");
       state.answered=filters.has("answered");
-      await search(query,form.id==="search-form" && query===state.query ? state.similar : "");
+      await search(query,form.id==="search-form" && query===state.query ? state.similar : "",feature);
       if(form.id==="photo-form")modal.close();
     }
     else if(form.id==="edit-form"){
       const row=state.items.find(item=>item.id===form.dataset.id);
+      if(form.uploading)throw new Error("正在读取配图，请稍后保存。");
       const next=submitter?.name==="next";
+      if(form.querySelector("#crop-box:not([hidden])"))throw new Error("请先保留选区或取消框选。");
       const upcoming=state.items.find(item=>item.reason && item.id!==row.id);
       await post("/api/items/"+form.dataset.id,{title:data.get("title"),body:data.get("body"),answer:data.get("answer"),
+        ...(form.illustrationsChanged()?{figures:form.figureRefs(),figuresConfirmed:data.has("figuresConfirmed")}:{}),
+        caption:data.get("caption"),
         tags:data.get("tags"),updated:row.updated,confirmed:next || data.has("confirmed")});
       selection.delete(row.id);
-      modal.close();await refresh(false);
-      if(state.tab==="search")await search(state.query,state.similar);
+      await refresh(false);
+      if(state.tab==="search"){
+        await search(state.query,state.similar);
+        if(form.isConnected)modal.close();
+      }
       else {
-        if(next && !state.review){state.review=true;state.offset=0;}
+        if(next && !state.review && state.issue!=="figure_review"){state.review=true;state.offset=0;}
         await loadItems();
+        if(!form.isConnected || !modal.open)return;
+        modal.close();
         if(next){
           const candidate=state.items.find(item=>item.id===upcoming?.id) || state.items[0];
           if(candidate){editDialog(candidate.id);return;}
@@ -628,7 +884,7 @@ document.addEventListener("change",event=>{
     }
     return;
   }
-  if(input.form?.id==="search-form" && input.name!=="query" && state.query){
+  if(input.form?.id==="search-form" && input.name!=="query" && (state.query || state.feature)){
     input.form.requestSubmit();
     return;
   }

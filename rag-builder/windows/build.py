@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(dir=cache) as stage:
     for pattern in ('msvcp*.dll','concrt*.dll','vcomp*.dll','vcruntime*.dll'):
         for lib in (rt/'packages').glob(pattern):
             shutil.move(lib,rt/lib.name)
-    for name in ['backup.py','catalog.py','curriculum.json','embeddings.py','ocr_engine.py','parsers.py','scans.py','server.py','windows_ocr.ps1']:
+    for name in ['backup.py','catalog.py','curriculum.json','embeddings.py','figures.py','figure_ai.py','ocr_engine.py','parsers.py','scans.py','server.py','windows_ocr.ps1']:
         shutil.copyfile(base/name,app/name)
     shutil.copytree(base/'web',app/'web')
     shutil.copyfile(base/'mac/service.py',app/'service.py')
